@@ -356,24 +356,42 @@ export class CodeBuddyAdapter extends BaseAdapter {
       const isActive = snapshot.active && Date.now() - conversation.mtimeMs < freshWindow
 
       if (requests.length === 0) {
-        const fresh = Date.now() - conversation.mtimeMs < 10 * 60_000
-        const key = `cbide:new:${conversation.conversationId}`
-        if (fresh && !this.ideModelPushed.has(key)) {
-          this.ideModelPushed.add(key)
+        if (!snapshot.terminal) {
+          const fresh = Date.now() - conversation.mtimeMs < 10 * 60_000
+          const key = `cbide:new:${conversation.conversationId}`
+          if (fresh && !this.ideModelPushed.has(key)) {
+            this.ideModelPushed.add(key)
+            this.push({
+              tool: this.id,
+              externalSessionId: conversation.conversationId,
+              ts: conversation.mtimeMs,
+              title,
+              project,
+              model,
+              authoritativeTitle: Boolean(title),
+              keepSession: true,
+              forceActive: isActive,
+              tokensSource: 'unavailable',
+              skipEventLog: true,
+              allowCreate: true,
+              dedupeKey: key,
+              ...emptyUsage()
+            })
+          }
+        } else {
+          const endKey = snapshot.latestRequestId ?? Math.round(conversation.mtimeMs)
           this.push({
             tool: this.id,
             externalSessionId: conversation.conversationId,
             ts: conversation.mtimeMs,
             title,
             project,
-            model,
             authoritativeTitle: Boolean(title),
-            keepSession: true,
-            forceActive: isActive,
             tokensSource: 'unavailable',
             skipEventLog: true,
-            allowCreate: true,
-            dedupeKey: key,
+            endSignal: true,
+            keepSession: true,
+            dedupeKey: `cbide:end:${conversation.conversationId}:${endKey}`,
             ...emptyUsage()
           })
         }
@@ -410,21 +428,27 @@ export class CodeBuddyAdapter extends BaseAdapter {
           })
         }
 
-        if (!isActive && last.endTs > last.ts) {
-          this.push({
-            tool: this.id,
-            externalSessionId: conversation.conversationId,
-            ts: last.endTs,
-            title,
-            project,
-            authoritativeTitle: Boolean(title),
-            tokensSource: 'unavailable',
-            skipEventLog: true,
-            turnEnd: true,
-            keepSession: true,
-            dedupeKey: `cbide:end:${conversation.conversationId}:${last.requestId}`,
-            ...emptyUsage()
-          })
+        if (snapshot.terminal) {
+          const tailNoUsage = Boolean(snapshot.latestRequestId && snapshot.latestRequestId !== last.requestId)
+          const endTs = tailNoUsage ? Math.max(conversation.mtimeMs, last.endTs) : last.endTs
+          const endKey = tailNoUsage ? snapshot.latestRequestId! : last.requestId
+          if (endTs >= last.ts) {
+            this.push({
+              tool: this.id,
+              externalSessionId: conversation.conversationId,
+              ts: endTs,
+              title,
+              project,
+              authoritativeTitle: Boolean(title),
+              tokensSource: 'unavailable',
+              skipEventLog: true,
+              turnEnd: true,
+              endSignal: true,
+              keepSession: true,
+              dedupeKey: `cbide:end:${conversation.conversationId}:${endKey}`,
+              ...emptyUsage()
+            })
+          }
         }
 
         if (this.ideFingerprints.size > 200_000) this.ideFingerprints.clear()
@@ -444,19 +468,21 @@ export class CodeBuddyAdapter extends BaseAdapter {
           model,
           keepSession: true
         })
-      } else if (wasRunning) {
+      } else if (wasRunning && snapshot.terminal) {
         this.ideRunningSessions.delete(conversation.conversationId)
         this.emitState({
           tool: this.id,
           sessionId: conversation.conversationId,
           phase: 'end',
-          ts: Math.max(conversation.mtimeMs, Date.now()),
+          ts: conversation.mtimeMs,
           source: 'io',
           title,
           project,
           model,
           keepSession: true
         })
+      } else if (wasRunning) {
+        this.ideRunningSessions.delete(conversation.conversationId)
       }
     }
   }

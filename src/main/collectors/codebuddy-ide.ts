@@ -42,7 +42,11 @@ export interface CbIdeSessionSnapshot {
   requests: CbIdeRequest[]
   /** 末条请求尚未进入终态（running/streaming 或尚未落盘 usage），表示仍在执行中 */
   active: boolean
+  /** 末条请求是否明确落盘终态（区别于空会话或运行中超时未写盘） */
+  terminal: boolean
   latestState?: string
+  /** 末条原始请求的 id（即便尚未落盘或无 usage 也保留） */
+  latestRequestId?: string
 }
 
 /** 会话索引文件（含 requests）的位置 */
@@ -156,9 +160,9 @@ export function parseCbIdeSnapshot(
   try {
     parsed = JSON.parse(raw)
   } catch {
-    return { requests: [], active: false }
+    return { requests: [], active: false, terminal: false }
   }
-  if (!isRecord(parsed)) return { requests: [], active: false }
+  if (!isRecord(parsed)) return { requests: [], active: false, terminal: false }
   const rawRequests = Array.isArray(parsed.requests) ? parsed.requests : []
 
   const out: CbIdeRequest[] = []
@@ -198,18 +202,25 @@ export function parseCbIdeSnapshot(
   for (let i = 0; i < out.length - 1; i += 1) out[i].endTs = out[i + 1].ts
 
   let active = false
+  let terminal = false
   let latestState: string | undefined
+  let latestRequestId: string | undefined
   const tail = rawRequests.length > 0 ? rawRequests[rawRequests.length - 1] : null
   if (isRecord(tail)) {
-    latestState = typeof tail.state === 'string' && tail.state.trim() ? tail.state.trim().toLowerCase() : undefined
+    latestRequestId =
+      typeof tail.id === 'string' && tail.id.trim() ? tail.id.trim() : undefined
+    latestState =
+      typeof tail.state === 'string' && tail.state.trim() ? tail.state.trim().toLowerCase() : undefined
     if (latestState) {
-      active = !TERMINAL_REQUEST_STATES.has(latestState)
+      terminal = TERMINAL_REQUEST_STATES.has(latestState)
+      active = !terminal
     } else {
-      active = !isRecord(tail.usage)
+      terminal = isRecord(tail.usage)
+      active = !terminal
     }
   }
 
-  return { requests: out, active, latestState }
+  return { requests: out, active, terminal, latestState, latestRequestId }
 }
 
 /** 读取一个会话索引中的请求级用量与末条请求状态 */
@@ -218,7 +229,7 @@ export async function readCbIdeSessionSnapshot(file: CbIdeConversation): Promise
   try {
     raw = await fsp.readFile(file.filePath, 'utf8')
   } catch {
-    return { requests: [], active: false }
+    return { requests: [], active: false, terminal: false }
   }
   return parseCbIdeSnapshot(raw, file.conversationId, file.mtimeMs)
 }

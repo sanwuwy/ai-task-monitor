@@ -6,6 +6,9 @@ import {
   parseCodeBuddyLine
 } from '../src/main/adapters/codebuddy/parser'
 import { parseCbIdeSnapshot } from '../src/main/collectors/codebuddy-ide'
+import { emptyUsage } from '../src/main/adapters/base'
+import { TaskMachine } from '../src/main/core/task-machine'
+import { DEFAULT_SETTINGS, PRICING_SEED } from '../src/shared/defaults'
 
 describe('CodeBuddy 5.0 路径过滤与解析', () => {
   it('忽略临时目录 -T 下的 prewarm 文件，保留正常项目路径', () => {
@@ -178,7 +181,7 @@ describe('CodeBuddy 5.0 路径过滤与解析', () => {
 })
 
 describe('CodeBuddy IDE 插件快照状态解析', () => {
-  it('未完成且无 usage 的末条请求判定为 active=true', () => {
+  it('未完成且无 usage 的末条请求判定为 active=true 且 terminal=false', () => {
     const snap = parseCbIdeSnapshot(
       JSON.stringify({
         requests: [{ id: 'r1', type: 'craft', state: 'running' }]
@@ -187,6 +190,8 @@ describe('CodeBuddy IDE 插件快照状态解析', () => {
       1_796_803_686_000
     )
     expect(snap.active).toBe(true)
+    expect(snap.terminal).toBe(false)
+    expect(snap.latestRequestId).toBe('r1')
     expect(snap.requests).toHaveLength(0)
 
     const noState = parseCbIdeSnapshot(
@@ -197,9 +202,14 @@ describe('CodeBuddy IDE 插件快照状态解析', () => {
       1_796_803_686_000
     )
     expect(noState.active).toBe(true)
+    expect(noState.terminal).toBe(false)
+
+    const empty = parseCbIdeSnapshot(JSON.stringify({ requests: [] }), 'conv-1', 1_796_803_686_000)
+    expect(empty.active).toBe(false)
+    expect(empty.terminal).toBe(false)
   })
 
-  it('complete 且带 usage 的末条请求判定为 active=false 并归一化用量', () => {
+  it('complete 且带 usage 的末条请求判定为 active=false, terminal=true 并归一化用量', () => {
     const snap = parseCbIdeSnapshot(
       JSON.stringify({
         requests: [
@@ -222,6 +232,8 @@ describe('CodeBuddy IDE 插件快照状态解析', () => {
       1_796_803_707_534
     )
     expect(snap.active).toBe(false)
+    expect(snap.terminal).toBe(true)
+    expect(snap.latestRequestId).toBe('r1')
     expect(snap.requests).toHaveLength(1)
     expect(snap.requests[0].usage).toEqual({
       input: 86392,
@@ -231,12 +243,166 @@ describe('CodeBuddy IDE 插件快照状态解析', () => {
     })
   })
 
-  it('cancelled / error 终态判定为 active=false', () => {
-    expect(
-      parseCbIdeSnapshot(JSON.stringify({ requests: [{ id: 'r1', state: 'cancelled' }] }), 'c', 1000).active
-    ).toBe(false)
-    expect(
-      parseCbIdeSnapshot(JSON.stringify({ requests: [{ id: 'r1', state: 'error' }] }), 'c', 1000).active
-    ).toBe(false)
+  it('cancelled / error 终态判定为 active=false 且 terminal=true（即使无 usage）', () => {
+    const cancelled = parseCbIdeSnapshot(
+      JSON.stringify({ requests: [{ id: 'r1', state: 'cancelled' }] }),
+      'c',
+      1000
+    )
+    expect(cancelled.active).toBe(false)
+    expect(cancelled.terminal).toBe(true)
+    expect(cancelled.latestRequestId).toBe('r1')
+
+    const failed = parseCbIdeSnapshot(
+      JSON.stringify({ requests: [{ id: 'r1', state: 'error' }] }),
+      'c',
+      1000
+    )
+    expect(failed.active).toBe(false)
+    expect(failed.terminal).toBe(true)
+    expect(failed.latestRequestId).toBe('r1')
+  })
+
+  it('TaskMachine: 重启恢复的静默 IDE 任务在收到明确终态增量后立刻收尾', () => {
+    const machine = new TaskMachine({
+      settings: () => DEFAULT_SETTINGS,
+      pricing: () => PRICING_SEED
+    })
+    const baseTs = 1_796_807_035_000
+    machine.hydrate([
+      {
+        id: 'codebuddy:conv-restart',
+        tool: 'codebuddy',
+        externalSessionId: 'conv-restart',
+        title: 'Audio export preload log analysis',
+        model: 'hy4std',
+        status: 'idle',
+        startedAt: baseTs - 3_600_000,
+        lastEventAt: baseTs + 62_000,
+        durationMs: 3_662_000,
+        inputTokens: 14929,
+        outputTokens: 4832,
+        cacheReadTokens: 971840,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        costUsd: 0.1,
+        costKnown: true,
+        cacheHitRate: 0.98,
+        tokensSource: 'native',
+        eventCount: 2,
+        alerts: [],
+        stateSource: 'io',
+        lastStateAt: baseTs + 8_000,
+        turnStartedAt: baseTs,
+        turnEndedAt: baseTs + 62_000,
+        turnInputTokens: 14929,
+        turnOutputTokens: 4832,
+        turnCacheReadTokens: 971840,
+        turnCacheWriteTokens: 0,
+        turnCostUsd: 0.1
+      }
+    ])
+
+    // 模拟监控重启后扫描 index.json 发现末条已 complete，推送 turnEnd + endSignal
+    machine.ingest({
+      tool: 'codebuddy',
+      externalSessionId: 'conv-restart',
+      ts: baseTs + 62_000,
+      tokensSource: 'unavailable',
+      skipEventLog: true,
+      turnEnd: true,
+      endSignal: true,
+      keepSession: true,
+      dedupeKey: 'cbide:end:conv-restart:req-1',
+      ...emptyUsage()
+    })
+
+    const task = machine.getTask('codebuddy:conv-restart')
+    expect(task?.status).toBe('ended')
+    expect(task?.endedAt).toBe(baseTs + 62_000)
+  })
+
+  it('TaskMachine: 无 usage 终态能结束已有运行中任务，但不会给历史空会话新建幽灵任务', () => {
+    const machine = new TaskMachine({
+      settings: () => DEFAULT_SETTINGS,
+      pricing: () => PRICING_SEED
+    })
+    const startTs = Date.now() - 10_000
+
+    machine.ingest({
+      tool: 'codebuddy',
+      externalSessionId: 'conv-active',
+      ts: startTs,
+      tokensSource: 'unavailable',
+      skipEventLog: true,
+      forceActive: true,
+      allowCreate: true,
+      keepSession: true,
+      dedupeKey: 'cbide:new:conv-active',
+      ...emptyUsage()
+    })
+    expect(machine.getTask('codebuddy:conv-active')?.status).toBe('running')
+
+    // 无 usage 终态（取消/报错）推送不带 allowCreate 的 endSignal
+    machine.ingest({
+      tool: 'codebuddy',
+      externalSessionId: 'conv-active',
+      ts: startTs + 5_000,
+      tokensSource: 'unavailable',
+      skipEventLog: true,
+      endSignal: true,
+      keepSession: true,
+      dedupeKey: 'cbide:end:conv-active:req-cancel',
+      ...emptyUsage()
+    })
+    expect(machine.getTask('codebuddy:conv-active')?.status).toBe('ended')
+
+    // 从未建过任务的历史空会话不应产生幽灵任务
+    const orphan = machine.ingest({
+      tool: 'codebuddy',
+      externalSessionId: 'conv-orphan',
+      ts: startTs,
+      tokensSource: 'unavailable',
+      skipEventLog: true,
+      endSignal: true,
+      keepSession: true,
+      dedupeKey: 'cbide:end:conv-orphan:req-cancel',
+      ...emptyUsage()
+    })
+    expect(orphan.applied).toBe(false)
+    expect(machine.getTask('codebuddy:conv-orphan')).toBeNull()
+  })
+
+  it('TaskMachine: 长耗时步骤超时未写盘仅转入 idle，不提前 ended，恢复写入后回到 running', () => {
+    const machine = new TaskMachine({
+      settings: () => DEFAULT_SETTINGS,
+      pricing: () => PRICING_SEED
+    })
+    const t0 = 1_796_807_000_000
+
+    machine.applyState({
+      tool: 'codebuddy',
+      sessionId: 'conv-long',
+      phase: 'active',
+      ts: t0,
+      source: 'io',
+      keepSession: true
+    })
+    expect(machine.getTask('codebuddy:conv-long')?.status).toBe('running')
+
+    // 超过 idleThresholdMs（90s）和 freshWindow（120s），因 snapshot.active 仍为 true 不发 endSignal
+    machine.tick(t0 + 130_000)
+    expect(machine.getTask('codebuddy:conv-long')?.status).toBe('idle')
+
+    // 插件恢复写盘后再次收到 active，回到 running
+    machine.applyState({
+      tool: 'codebuddy',
+      sessionId: 'conv-long',
+      phase: 'active',
+      ts: t0 + 150_000,
+      source: 'io',
+      keepSession: true
+    })
+    expect(machine.getTask('codebuddy:conv-long')?.status).toBe('running')
   })
 })
