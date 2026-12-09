@@ -6,6 +6,8 @@ import type Database from 'better-sqlite3'
 import { appSupportDir, homePath } from '../collectors/paths'
 import { listCbIdeConversations, readCbIdeRequests } from '../collectors/codebuddy-ide'
 import { parseDshSession } from '../collectors/dsh-session-reader'
+import { withReadonlyDb } from '../collectors/sqlite-reader'
+import { extractAntigravitySpans, extractConversationId } from '../adapters/antigravity/parser'
 
 /**
  * 轮次重建：从源数据还原「用户输入 → AI 完成」的边界。
@@ -17,11 +19,12 @@ import { parseDshSession } from '../collectors/dsh-session-reader'
  *   DeepSeek     turn/start / turn/end
  *   Codex        task_started / task_complete
  *   Claude Code  type=user 开始，下一条 user 之前结束
+ *   Antigravity  USER_INPUT 开始，本轮最后一步完成后结束
  *
  * 读不到的会话回落到任务上保存的本轮边界，保证每个任务至少有一轮。
  */
 
-export const TURNS_VERSION = 43
+export const TURNS_VERSION = 44
 
 interface Span {
   tool: string
@@ -179,8 +182,6 @@ async function codebuddyIdeSpans(): Promise<Span[]> {
         end: merged[index + 1] ?? conversation.mtimeMs
       })
     }
-    continue
-    continue
   }
 
   return spans
@@ -368,6 +369,64 @@ async function claudeSpans(sessionIds: Set<string>): Promise<Span[]> {
   return spans
 }
 
+async function antigravitySpans(sessionIds: Set<string>): Promise<Span[]> {
+  if (sessionIds.size === 0) return []
+  const brainRoot = homePath('.gemini', 'antigravity', 'brain')
+  const summaryDbPath = homePath('.gemini', 'antigravity', 'conversation_summaries.db')
+  const parentById = new Map<string, string>()
+
+  withReadonlyDb(summaryDbPath, (db) => {
+    const hasTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries'")
+      .get() as { name: string } | undefined
+    if (!hasTable) return null
+    const rows = db
+      .prepare("SELECT conversation_id, parent_conversation_id FROM conversation_summaries WHERE parent_conversation_id <> ''")
+      .all() as Array<{ conversation_id: string; parent_conversation_id: string }>
+    for (const row of rows) {
+      if (row.conversation_id && row.parent_conversation_id) {
+        parentById.set(row.conversation_id, row.parent_conversation_id)
+      }
+    }
+    return null
+  })
+
+  const resolveRoot = (id: string): string => {
+    let cur = id
+    const seen = new Set<string>()
+    for (let i = 0; i < 6; i += 1) {
+      if (seen.has(cur)) break
+      seen.add(cur)
+      const parent = parentById.get(cur)
+      if (!parent || parent === cur) break
+      cur = parent
+    }
+    return cur
+  }
+
+  const files = (await walkFiles(brainRoot, 4)).filter((file) => file.endsWith('transcript.jsonl'))
+  const linesBySession = new Map<string, Array<Record<string, unknown>>>()
+
+  for (const file of files) {
+    const rel = file.slice(brainRoot.length)
+    const cid = extractConversationId(rel)
+    if (!cid) continue
+    const rootId = resolveRoot(cid)
+    if (!sessionIds.has(rootId)) continue
+    const lines = await readJsonl(file)
+    if (lines.length === 0) continue
+    const bucket = linesBySession.get(rootId) ?? []
+    bucket.push(...lines)
+    linesBySession.set(rootId, bucket)
+  }
+
+  const spans: Span[] = []
+  for (const [sessionId, lines] of linesBySession) {
+    spans.push(...extractAntigravitySpans(lines, sessionId))
+  }
+  return spans
+}
+
 interface TaskRow {
   id: string
   tool: string
@@ -396,9 +455,10 @@ export async function rebuildTaskTurns(db: Database.Database): Promise<{ spans: 
     () => dshSpans(),
     () => workbuddySpans(idsByTool.get('workbuddy') ?? new Set()),
     () => codexSpans(idsByTool.get('codex') ?? new Set()),
-    () => claudeSpans(idsByTool.get('claude-code') ?? new Set())
+    () => claudeSpans(idsByTool.get('claude-code') ?? new Set()),
+    () => antigravitySpans(idsByTool.get('antigravity') ?? new Set())
   ]
-  const names = ['codebuddy', 'deepseek-harness', 'workbuddy', 'codex', 'claude-code']
+  const names = ['codebuddy', 'deepseek-harness', 'workbuddy', 'codex', 'claude-code', 'antigravity']
   for (let index = 0; index < collectors.length; index += 1) {
     try {
       const value = await collectors[index]()

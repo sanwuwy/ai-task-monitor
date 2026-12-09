@@ -239,8 +239,8 @@ export class TaskMachine {
         )
         task.costUsd += deltaCost
         task.turnCostUsd += deltaCost
-        // 模型是这条事件才解析出来的：把此前按「无单价」累积的 0 补回来
-        if (delta.model && delta.model !== modelBefore && modelBefore === undefined && task.eventCount > 1) {
+        // 模型是这条事件才解析出来的：把此前按「无单价」累积的 0 补回来（含本轮费用）
+        if (nextModel && nextModel !== modelBefore && modelBefore === undefined && task.eventCount > 1) {
           const prior = {
             inputTokens: task.inputTokens - input,
             outputTokens: task.outputTokens - output,
@@ -249,11 +249,17 @@ export class TaskMachine {
             reasoningTokens: 0
           }
           const priorCost = computeCost(prior, price.row, task.turnStartedAt || eventTs)
-          task.costUsd = Math.max(task.costUsd, priorCost + computeCost(
-            { inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, reasoningTokens: 0 },
-            price.row,
-            eventTs
-          ))
+          task.costUsd = Math.max(task.costUsd, priorCost + deltaCost)
+
+          const priorTurn = {
+            inputTokens: Math.max(0, task.turnInputTokens - input),
+            outputTokens: Math.max(0, task.turnOutputTokens - output),
+            cacheReadTokens: Math.max(0, task.turnCacheReadTokens - cacheRead),
+            cacheWriteTokens: Math.max(0, task.turnCacheWriteTokens - cacheWrite),
+            reasoningTokens: 0
+          }
+          const priorTurnCost = computeCost(priorTurn, price.row, task.turnStartedAt || eventTs)
+          task.turnCostUsd = Math.max(task.turnCostUsd, priorTurnCost + deltaCost)
         }
       }
     }
@@ -343,7 +349,7 @@ export class TaskMachine {
 
     // 「进程存在 / 进程心跳」是最弱的信号：只能证明应用开着，不能证明有人在用。
     // 因此它只用于维持已有任务的状态，绝不凭空新建任务 ——
-    // 否则打开 DeepSeek Harness / 元宝这类无本地落盘的工具就会冒出一个"进程会话"。
+    // 否则打开 DeepSeek Harness 这类无本地落盘的工具就会冒出一个"进程会话"。
     if (!task && (signal.source === 'process' || signal.source === 'heartbeat')) {
       return { applied: false, taskId }
     }

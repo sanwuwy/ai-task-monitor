@@ -14,9 +14,8 @@ import {
   YAxis
 } from 'recharts'
 import type { CachePoint, Currency, DailyPoint, ToolAggregate, ToolId } from '@shared/types'
-import { TOOL_META } from '@shared/types'
 import { displayInput, formatCost, formatRate, formatTokens } from '@shared/format'
-import { cn, toolName } from '../../lib/utils'
+import { cn, toolColor, toolName } from '../../lib/utils'
 
 interface TooltipItem {
   name?: string | number
@@ -152,8 +151,8 @@ export function CostTrend({
         <defs>
           {tools.map((tool) => (
             <linearGradient key={tool} id={`grad-${tool}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={TOOL_META[tool].color} stopOpacity={0.42} />
-              <stop offset="100%" stopColor={TOOL_META[tool].color} stopOpacity={0.02} />
+              <stop offset="0%" stopColor={toolColor(tool)} stopOpacity={0.42} />
+              <stop offset="100%" stopColor={toolColor(tool)} stopOpacity={0.02} />
             </linearGradient>
           ))}
         </defs>
@@ -175,7 +174,7 @@ export function CostTrend({
             type="monotone"
             dataKey={tool}
             stackId={stacked ? 'cost' : undefined}
-            stroke={TOOL_META[tool].color}
+            stroke={toolColor(tool)}
             strokeWidth={1.4}
             fill={stacked ? `url(#grad-${tool})` : 'transparent'}
             fillOpacity={0.9}
@@ -226,7 +225,7 @@ export function ToolDistribution({
               isAnimationActive={false}
             >
               {items.map((item) => (
-                <Cell key={item.tool} fill={TOOL_META[item.tool].color} fillOpacity={0.85} />
+                <Cell key={item.tool} fill={toolColor(item.tool)} fillOpacity={0.85} />
               ))}
             </Pie>
             <Tooltip
@@ -251,7 +250,7 @@ export function ToolDistribution({
           <div key={item.tool} className="flex items-center gap-2">
             <span
               className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ background: TOOL_META[item.tool].color }}
+              style={{ background: toolColor(item.tool) }}
             />
             <span className="truncate text-caption text-fg-mid">{toolName(item.tool)}</span>
             <span className="num ml-auto text-caption text-fg-hi">

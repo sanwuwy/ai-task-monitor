@@ -233,4 +233,62 @@ describe('TaskMachine 计费与汇总', () => {
     expect(second.startedAt).toBe(t0)
   })
 
+  it('模型迟到时同步补算累计费用与本轮费用', () => {
+    const machine = makeMachine()
+    const t0 = Date.now()
+    machine.ingest(
+      delta({
+        ts: t0,
+        externalSessionId: 'late-model',
+        model: undefined,
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        dedupeKey: 'e1'
+      })
+    )
+    expect(machine.list()[0].costUsd).toBe(0)
+    expect(machine.list()[0].turnCostUsd).toBe(0)
+
+    machine.ingest(
+      delta({
+        ts: t0 + 1000,
+        externalSessionId: 'late-model',
+        model: 'codex-mini',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        dedupeKey: 'e2'
+      })
+    )
+    const task = machine.list()[0]
+    expect(task.costUsd).toBeCloseTo(2, 5)
+    expect(task.turnCostUsd).toBeCloseTo(2, 5)
+  })
+
+  it('已结束任务收到更晚的新用量后拉回运行中并清掉 endedAt', () => {
+    const machine = makeMachine()
+    const t0 = Date.now() - 5000
+    machine.ingest(
+      delta({
+        ts: t0,
+        externalSessionId: 'resume-sess',
+        keepSession: true,
+        endSignal: true,
+        dedupeKey: 'end-1'
+      })
+    )
+    expect(machine.list()[0].status).toBe('ended')
+    expect(machine.list()[0].endedAt).toBe(t0)
+
+    machine.ingest(
+      delta({
+        ts: t0 + 3000,
+        externalSessionId: 'resume-sess',
+        keepSession: true,
+        dedupeKey: 'resume-2'
+      })
+    )
+    const resumed = machine.list()[0]
+    expect(resumed.status).toBe('running')
+    expect(resumed.endedAt).toBeUndefined()
+  })
 })

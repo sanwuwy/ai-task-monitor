@@ -34,10 +34,13 @@ export class BatchWriter {
     const billable =
       (delta.tokensSource === 'native' || delta.tokensSource === 'bridge') && !price.pending
     if (delta.turnStart || delta.turnEnd) {
+      const hasUsage =
+        delta.inputTokens + delta.outputTokens + delta.cacheReadTokens + delta.cacheWriteTokens > 0
       this.turnOps.push({
         taskId,
         kind: delta.turnStart ? 'start' : 'end',
-        ts: delta.ts
+        // 同条消息既带用量又带 turnEnd 时，ended_at +1ms 避免半开区间 [started_at, ended_at) 漏计自身
+        ts: delta.turnEnd && hasUsage ? delta.ts + 1 : delta.ts
       })
     }
     this.queue.push({
@@ -105,11 +108,15 @@ export class BatchWriter {
       }
       // 轮次先落库：turnStart 要闭合上一条并插入新行，turnEnd 闭合当前行
       this.flushTurns(db)
-      // 有新的用量落在「已闭合的最后一轮」之后，说明那一轮其实还在继续：
-      // 重新打开它，否则这些事件不属于任何轮次，界面会显示成本轮 0 用量
+      // 仅当新的用量落在「已闭合的最后一轮」之后时才重开该最新轮次，
+      // 避免把历史已闭合轮次的 ended_at 一并清空
       const reopen = db.prepare(
         `UPDATE task_turns SET ended_at = NULL
-          WHERE task_id = ? AND ended_at IS NOT NULL AND ended_at < ?`
+          WHERE id = (
+            SELECT id FROM task_turns WHERE task_id = ? ORDER BY started_at DESC LIMIT 1
+          )
+            AND ended_at IS NOT NULL
+            AND ended_at < ?`
       )
       const latestByTask = new Map<string, number>()
       for (const row of pending) {

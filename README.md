@@ -7,7 +7,7 @@
 
 常驻 macOS 菜单栏 / Windows 托盘的桌面监控工具，实时追踪本机 AI 工具正在执行的任务、耗时与 Token 费用，并按工具与任务回溯历史、聚合统计。
 
-覆盖 **Codex、Claude Code、DeepSeek Harness、CodeBuddy、WorkBuddy、Cursor、元宝** 七款工具（桌面端 + 网页端），并预留可扩展适配器接口。
+覆盖 **Codex、Claude Code、DeepSeek Harness、CodeBuddy、WorkBuddy、Antigravity** 六款工具（桌面端 + 网页端），并预留可扩展适配器接口。
 
 ![概览](docs/preview-dashboard.png)
 
@@ -63,9 +63,8 @@ npm run smoke          # 无界面自检：打印适配器状态、汇总与桥�
 | Claude Code | `~/.claude/projects/<slug>/<uuid>.jsonl` | JSONL 增量 tail，逐行累加 `message.usage`；`type=user` 定本轮起点、`summary` 行取会话名 | 完整：输入 / 输出 / `cache_read` / `cache_creation` |
 | WorkBuddy | `~/.workbuddy/projects/**/*.jsonl`（`providerData.rawUsage`） | JSONL 增量 tail；`ai-title` 取任务名、user/assistant 消息划轮次、`keepSession` 一次对话一个任务；子代理按路径归属父会话 | 完整：输入 / 输出 / 缓存读 / 缓存写 / 推理 |
 | CodeBuddy | IDE：`CodeBuddyExtension/Data/**/history/<ws>/<convId>/index.json`（用量）+ `history/<ws>/index.json` 的 `selectedModelId` 与 message-queue（模型）；CLI：`~/.codebuddy/projects/*.jsonl` | 索引轮询（mtime + 最大时间戳游标 + 跨副本指纹去重）与 JSONL tail 并行；模型取 `selectedModelId`（常驻，覆盖 38/170 会话）与 `items[].modelId`（实时），启动时按会话补齐；每条请求即一轮、一次对话一个任务；状态走 `edit-sessions` | IDE 为请求级真实用量；模型缺失时显示「模型未知」，补齐模型后自动重算费用 |
-| Cursor | `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` | 只读 SQLite（`ItemTable`） | 多数情况下不可得（服务端持有） |
+| Antigravity | `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` + `conversation_summaries.db` | JSONL 增量 tail + 只读 SQLite 元数据（标题 / 工作区 / `CASCADE_RUN_STATUS_*`） | 原生每步 `PLANNER_RESPONSE` 用量（输入 / 输出 / 缓存读）与 `USER_INPUT` 轮次边界 |
 | DeepSeek Harness | `~/.dsh/sessions/<项目>/<会话>/session.v4.jsonl.zstd` | zstd 多帧解压（`fzstd`）+ 按 `seq` 增量去重；`turn/start|end` 定轮次、`session/title` 取任务名、`request/header.config.model` 取模型 | 完整：输入 / 输出 / 缓存读 / 缓存写 |
-| 元宝 | 无本地会话落盘（实测仅 `.qimei/`、`Documents/`） | 本地 HTTP 桥接 + 用户脚本 | 桥接可用；否则仅记录会话时长 |
 
 ### 数据可信度约定
 
@@ -170,10 +169,10 @@ TaskMachine.applyState()  →  状态 + state_source 落库
 | 来源 | 权重 | 含义 | 典型场景 |
 | --- | --- | --- | --- |
 | `hook` | 5 | 工具钩子主动上报 | Claude Code UserPromptSubmit / Stop |
-| `bridge` | 4 | 网页脚本显式上报 | 元宝、DeepSeek Harness |
+| `bridge` | 4 | 网页脚本显式上报 | DeepSeek 网页端 |
 | `io` | 3 | 会话文件此刻仍在追加 | Codex / Claude Code 回合进行中 |
 | `heartbeat` | 2 | `<pid>.json` 心跳（只维持已有任务，不建任务） | 已启用 hook / JSONL 状态后不再使用 |
-| `process` | 1 | 进程存在 | Cursor 等无钩子工具 |
+| `process` | 1 | 进程存在 | 无钩子工具的兜底探活 |
 | `none` | 0 | 没有任何运行时通道 | 仅作兜底，界面标记为「推断」 |
 
 一旦出现更高权重的信号，不会被低权重信号降级。任务详情里的 `state_source` 就是这条记录。
@@ -226,7 +225,7 @@ USD 存储，界面再按设置的展示币种换算。**分时计价**：DeepSe
 | --- | --- | --- |
 | 文件监听防抖 | 300 ms | chokidar `awaitWriteFinish` |
 | 进程探活 | 5 s | 工具进程存活判定 |
-| 桌面端数据库轮询 | 10 s | WorkBuddy / Cursor |
+| 桌面端数据库轮询 | 10 s | WorkBuddy / Antigravity |
 | 界面快照推送 | 2 s（空闲 10 s） | 主进程 → 渲染进程 |
 | 菜单栏刷新 | 5 s | 文案变化才重建菜单 |
 | 界面计时器 | 1 s | 纯本地，不产生 IPC |
@@ -242,21 +241,21 @@ USD 存储，界面再按设置的展示币种换算。**分时计价**：DeepSe
 
 ## 6. 网页端桥接
 
-元宝与 DeepSeek 网页端的真实用量需要脚本上报到本机端口：
+DeepSeek 网页端的真实用量需要脚本上报到本机端口：
 
 1. 打开「适配器」页，确认桥接显示 `127.0.0.1:43117`（被占用会自动递增）
-2. 点击「复制元宝脚本」/「复制 DeepSeek 脚本」
+2. 点击「复制 DeepSeek 脚本」
 3. 在 Tampermonkey 中新建脚本并粘贴，保存后刷新对应网页
 4. 回到「适配器」页，`已接收上报` 计数会增加
 
-安全策略：仅监听 `127.0.0.1`；校验 `X-Bridge-Token`（首次启动生成，存于 `<userData>/monitor/bridge-token`）；Origin 白名单仅 `yuanbao.tencent.com` 与 `chat.deepseek.com`；请求体上限 64 KB；限流 30 req/s。脚本只上报 token 计数与标题，**不读取也不上传任何对话正文**。
+安全策略：仅监听 `127.0.0.1`；校验 `X-Bridge-Token`（首次启动生成，存于 `<userData>/monitor/bridge-token`）；Origin 白名单仅 `chat.deepseek.com`；请求体上限 64 KB；限流 30 req/s。脚本只上报 token 计数与标题，**不读取也不上传任何对话正文**。
 
 ---
 
 ## 7. 架构
 
 ```
-adapters（7 个采集器）
+adapters（6 个采集器）
    └── collectors（jsonl-tailer / state-inbox / codebuddy-ide / dsh-session-reader /
                    sqlite-reader / leveldb-reader / process-probe）
           └── core（task-machine → pricing → alerts → scheduler → snapshot → batch-writer）
@@ -268,7 +267,7 @@ adapters（7 个采集器）
 - **零侵入扩展**：新增工具实现 `ToolAdapter` 并在 `src/main/adapters/registry.ts` 注册一行即可
 - **幂等**：`usage_events(task_id, dedupe_key)` 唯一索引，重启重读不会重复计费
 - **增量读取**：`file_cursors` 持久化字节偏移与 inode，重启只读追加区段；文件截断自动重置游标
-- **只读外部库**：`{ readonly: true, fileMustExist: true, timeout: 3000 }`，绝不写入 WorkBuddy / Cursor 的数据库
+- **只读外部库**：`{ readonly: true, fileMustExist: true, timeout: 3000 }`，绝不写入 WorkBuddy / Antigravity 的数据库
 - **错误隔离**：单个适配器异常按 5s→10s→…→60s 退避重启，不影响其它通道
 - **安全**：`contextIsolation` + `sandbox` + `nodeIntegration: false`，preload 白名单暴露 `window.monitor`
 
@@ -276,9 +275,8 @@ adapters（7 个采集器）
 
 ## 8. 已知限制
 
-1. **元宝** 本地无任何会话/用量落盘，不装脚本时只能记录「进程存活 + 会话时长」，token 全为 `—`。
-2. **DeepSeek Harness** 的会话与用量在 `~/.dsh/sessions` 的 zstd 文件里（Local Storage 只有界面状态）；历史会话可完整回补，但文件是整块压缩，每次只能整份重解。
-3. **Cursor** 的 token 用量由服务端持有，本地通常只有会话时间线，费用显示 `—`。
+1. **DeepSeek Harness** 的会话与用量在 `~/.dsh/sessions` 的 zstd 文件里（Local Storage 只有界面状态）；历史会话可完整回补，但文件是整块压缩，每次只能整份重解。
+2. **Antigravity** 通过 `transcript.jsonl` 原生记录每步 `input_tokens`、`cache_read_tokens`、`output_tokens` 及 `model`，并用 `conversation_summaries.db` 补齐权威标题、工作区与 `CASCADE_RUN_STATUS_*` 运行态。
 4. **CodeBuddy 的模型只对活跃会话可得**：`index.json` 只有用量，模型取自插件的 `message-queue` 临时缓存，
    只保留最近交互过的会话；历史会话的模型本地确实不存在，显示「模型未知」、费用 `—`，不做猜测。
 5. **回填窗口由设置项 `backfillDays` 控制**（默认 7 天，按文件 mtime 过滤）：更早的事件不会自动导入；调大该值并清空 `file_cursors` 重扫可回补更早的历史。
@@ -289,7 +287,7 @@ adapters（7 个采集器）
    不会把 `openai` 这类 provider 名当成模型。
 9. **CodeBuddy 纯聊天任务无法判定运行中**：桌面端没有 hook，会话级信号只有 `edit-sessions/<conversationId>.json` 的 `updatedAt`，它仅在产生文件编辑时刷新；只问答不改文件的任务拿不到运行态。
 10. **Codex 的「开始」来自 rollout 而非 hook**：官方 `notify` 只提供回合结束（且常被其它工具占用），本轮起点取自 `task_started` 事件；装挂钩后结束信号更精确。
-11. **Cursor 只有进程级状态**：无 hook、无心跳，只能判断应用是否打开，无法区分「开着但在看代码」与「正在跑任务」。
+11. **Antigravity 的实时运行态依赖元数据轮询与日志 IO**：`conversation_summaries.db` 的 `CASCADE_RUN_STATUS_RUNNING` 按 `desktopPollMs` 刷新，日志写入期间配合 30s `io` 信号维持活跃。
 
 ---
 
@@ -303,7 +301,7 @@ adapters（7 个采集器）
 src/shared     types / ipc-contract / format / defaults（前后端共用）
 src/main       index / window / tray / runtime / ipc
   ├ core       task-machine / pricing / alerts / scheduler / snapshot / batch-writer
-  ├ adapters   7 个工具适配器 + base + registry
+  ├ adapters   6 个工具适配器 + base + registry
   ├ collectors jsonl-tailer / state-inbox / codebuddy-ide / dsh-session-reader /
   │             sqlite-reader / leveldb-reader / process-probe / paths
   ├ hooks      注入工具的钩子脚本模板 + 安装/还原
@@ -321,7 +319,7 @@ scripts        setup-native / generate-icon / after-pack
 ## 10. 隐私与安全
 
 - **默认零联网**：除可选的网页端桥接（仅监听 `127.0.0.1`）外，应用不发起任何网络请求，不上传任何数据
-- **只读**：WorkBuddy / Cursor 等外部 SQLite 一律以 `readonly: true` 打开，绝不写入；日志文件只读取增量字节
+- **只读**：WorkBuddy / Antigravity 等外部 SQLite 一律以 `readonly: true` 打开，绝不写入；日志文件只读取增量字节
 - **不采集内容**：仅采集时间戳、模型名、token 计数与工作区路径，**不读取 prompt、代码、文件内容**
 - **桥接受控**：随机 token 校验 + Origin 白名单 + 64KB 体积上限 + 30 req/s 限流，脚本也只上报计数与标题
 - **渲染进程隔离**：`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`，preload 以白名单暴露 API

@@ -45,7 +45,7 @@ import { buildSnapshot } from './core/snapshot'
 import { evaluateTask } from './core/alerts'
 import type { CursorStore } from './collectors/jsonl-tailer'
 
-const EVENTS_COST_VERSION = 20
+const EVENTS_COST_VERSION = 21
 
 export interface RuntimeHooks {
   onSnapshot: (snapshot: SnapshotPayload) => void
@@ -239,7 +239,9 @@ export function createRuntime(
          cost_usd = COALESCE((SELECT SUM(e.cost_usd) FROM usage_events e WHERE e.task_id = tasks.id), 0),
          last_event_at = MAX(last_event_at, COALESCE((SELECT MAX(e.ts) FROM usage_events e WHERE e.task_id = tasks.id), 0))
        WHERE ABS(input_tokens - COALESCE((SELECT SUM(e.input_tokens) FROM usage_events e WHERE e.task_id = tasks.id), 0)) > 1
+          OR ABS(output_tokens - COALESCE((SELECT SUM(e.output_tokens) FROM usage_events e WHERE e.task_id = tasks.id), 0)) > 1
           OR ABS(cache_read_tokens - COALESCE((SELECT SUM(e.cache_read_tokens) FROM usage_events e WHERE e.task_id = tasks.id), 0)) > 1
+          OR ABS(cache_write_tokens - COALESCE((SELECT SUM(e.cache_write_tokens) FROM usage_events e WHERE e.task_id = tasks.id), 0)) > 1
           OR ABS(cost_usd - COALESCE((SELECT SUM(e.cost_usd) FROM usage_events e WHERE e.task_id = tasks.id), 0)) > 0.01
           OR last_event_at < COALESCE((SELECT MAX(e.ts) FROM usage_events e WHERE e.task_id = tasks.id), 0) - 1000`
     )
@@ -411,6 +413,19 @@ export function createRuntime(
     },
     updatePricing: (rows) => {
       pricing = replacePricing(db, rows)
+      // 先刷出待写入事件，再按新价目重算历史事件并回填内存状态机，确保界面即时生效
+      writer.flush(true)
+      const result = recomputeEventCosts(db, pricing)
+      console.log(`[pricing] recomputed ${result.updated}/${result.total} events`)
+      const updatedTasks = db
+        .prepare('SELECT id, cost_usd, cost_known FROM tasks')
+        .all() as Array<{ id: string; cost_usd: number; cost_known: number }>
+      for (const row of updatedTasks) {
+        const task = machine.getTask(row.id)
+        if (!task) continue
+        task.costUsd = row.cost_usd
+        task.costKnown = row.cost_known === 1
+      }
       machine.refreshConfig(settings, pricing)
       publish(true)
       return pricing

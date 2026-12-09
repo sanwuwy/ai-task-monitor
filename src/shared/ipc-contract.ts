@@ -72,7 +72,7 @@ export interface MonitorApi {
   resetPricing: () => Promise<PricingRow[]>
   togglePause: () => Promise<AppSettings>
   getBridgeStatus: () => Promise<BridgeStatus>
-  getBridgeScript: (tool: 'yuanbao' | 'deepseek-harness') => Promise<string>
+  getBridgeScript: (tool: 'deepseek-harness') => Promise<string>
   openDataDir: () => Promise<void>
   openExternal: (url: string) => Promise<void>
   hideWindow: () => Promise<void>

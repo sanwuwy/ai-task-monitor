@@ -43,20 +43,13 @@ export const TOOL_PATHS = {
       join(appSupportDir(), 'CodeBuddy CN', 'Local Storage', 'leveldb')
     ]
   }),
-  cursor: (): ToolPathSpec => ({
-    primary: join(appSupportDir(), 'Cursor', 'User', 'globalStorage', 'state.vscdb'),
-    alternates: [
-      homePath('.cursor', 'projects'),
-      join(appSupportDir(), 'Cursor', 'User', 'workspaceStorage')
-    ]
+  antigravity: (): ToolPathSpec => ({
+    primary: homePath('.gemini', 'antigravity', 'brain'),
+    alternates: [homePath('.gemini', 'antigravity')]
   }),
   deepseekHarness: (): ToolPathSpec => ({
     primary: join(appSupportDir(), '@deepseek-ai', 'dsh-desktop'),
     alternates: [join(appSupportDir(), 'DeepSeek Harness')]
-  }),
-  yuanbao: (): ToolPathSpec => ({
-    primary: join(appSupportDir(), 'com.tencent.yuanbao'),
-    alternates: [join(appSupportDir(), 'Yuanbao')]
   })
 }
 

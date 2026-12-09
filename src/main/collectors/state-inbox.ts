@@ -1,6 +1,6 @@
 import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
-import type { StatePhase, StateSignal, StateSource, ToolId } from '@shared/types'
+import { TOOL_IDS, type StatePhase, type StateSignal, type StateSource, type ToolId } from '@shared/types'
 import { JsonlTailer, type CursorStore } from './jsonl-tailer'
 
 /**
@@ -18,15 +18,7 @@ export interface StateInboxOptions {
   onError?: (error: unknown) => void
 }
 
-const VALID_TOOLS: ToolId[] = [
-  'codex',
-  'claude-code',
-  'deepseek-harness',
-  'codebuddy',
-  'workbuddy',
-  'cursor',
-  'yuanbao'
-]
+const VALID_TOOLS: ToolId[] = TOOL_IDS
 
 const PHASES: StatePhase[] = ['start', 'active', 'end']
 const SOURCES: StateSource[] = ['hook', 'bridge', 'io', 'heartbeat', 'process']

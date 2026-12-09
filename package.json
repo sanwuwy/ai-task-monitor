@@ -1,7 +1,7 @@
 {
   "name": "ai-task-monitor",
   "version": "1.0.0",
-  "description": "跨平台 AI 工具任务监控 — 实时追踪本机 Codex / Claude Code / CodeBuddy / WorkBuddy / Cursor / DeepSeek Harness / 元宝 的任务耗时与 Token 费用",
+  "description": "跨平台 AI 工具任务监控 — 实时追踪本机 Codex / Claude Code / CodeBuddy / WorkBuddy / Antigravity / DeepSeek Harness 的任务耗时与 Token 费用",
   "main": "./out/main/index.js",
   "author": "sanwuwy <sanwuwy@gmail.com>",
   "license": "MIT",
@@ -21,7 +21,7 @@
     "cost-tracking",
     "codex",
     "claude-code",
-    "cursor",
+    "antigravity",
     "menubar",
     "monitor"
   ],

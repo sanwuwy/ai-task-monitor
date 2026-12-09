@@ -25,8 +25,8 @@ function toRegExp(pattern: string): RegExp {
  */
 export function matchPrice(model: string | undefined, rows: PricingRow[]): PricedModel {
   const raw = (model ?? '').trim().toLowerCase()
-  // 「-ioa」是内部转换标记，实际计费按前缀模型（glm-5.3-ioa 就是 glm-5.3）
-  const name = raw.replace(/-ioa$/, '')
+  // 剥离工具内部路由前缀/后缀（如 custom-local:deepseek-v4-flash、glm-5.3-ioa）
+  const name = raw.replace(/^custom-local:/, '').replace(/-ioa$/, '')
   if (!name) {
     const fallback = rows.find((r) => r.match === '*') ?? null
     return {

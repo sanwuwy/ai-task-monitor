@@ -27,10 +27,8 @@ export function toolMonogram(tool: ToolId): string {
       return 'CB'
     case 'workbuddy':
       return 'WB'
-    case 'cursor':
-      return 'Cu'
-    case 'yuanbao':
-      return '元'
+    case 'antigravity':
+      return 'AG'
     default:
       return 'AI'
   }

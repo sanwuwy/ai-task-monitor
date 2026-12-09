@@ -131,16 +131,13 @@ function commonCore(cfg: ScriptConfig): string {
 }
 
 export function buildUserscript(tool: ToolId, port: number, token: string): string {
-  const isYuanbao = tool === 'yuanbao'
   const cfg: ScriptConfig = {
     tool,
-    label: isYuanbao ? '元宝' : 'DeepSeek',
+    label: 'DeepSeek',
     port,
     token,
-    urlHints: isYuanbao
-      ? ['/api/', 'chat/complet', 'conversation']
-      : ['/api/', 'chat/complet', 'completion'],
-    matchOrigin: isYuanbao ? 'https://yuanbao.tencent.com' : 'https://chat.deepseek.com'
+    urlHints: ['/api/', 'chat/complet', 'completion'],
+    matchOrigin: 'https://chat.deepseek.com'
   }
 
   const header = `// ==UserScript==
@@ -157,6 +154,6 @@ export function buildUserscript(tool: ToolId, port: number, token: string): stri
   return `${header}(function () {\n  'use strict';\n${commonCore(cfg)}})();\n`
 }
 
-export function scriptFileName(tool: ToolId): string {
-  return tool === 'yuanbao' ? 'ai-task-monitor-yuanbao.user.js' : 'ai-task-monitor-deepseek.user.js'
+export function scriptFileName(): string {
+  return 'ai-task-monitor-deepseek.user.js'
 }

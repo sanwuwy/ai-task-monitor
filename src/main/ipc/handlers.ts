@@ -138,10 +138,9 @@ export function registerIpcHandlers(runtime: Runtime): void {
   })
 
   ipcMain.handle(IPC.bridgeStatus, () => runtime.bridgeStatus())
-  ipcMain.handle(IPC.bridgeScript, (_event, tool: unknown) => {
+  ipcMain.handle(IPC.bridgeScript, () => {
     const status = runtime.bridgeStatus()
-    const id = (tool === 'deepseek-harness' ? 'deepseek-harness' : 'yuanbao') as ToolId
-    return buildUserscript(id, status.port, status.token)
+    return buildUserscript('deepseek-harness' as ToolId, status.port, status.token)
   })
 
   ipcMain.handle(IPC.openDataDir, async () => {

@@ -3,9 +3,8 @@ import { CodexAdapter } from './codex'
 import { ClaudeCodeAdapter } from './claude-code'
 import { WorkBuddyAdapter } from './workbuddy'
 import { CodeBuddyAdapter } from './codebuddy'
-import { CursorAdapter } from './cursor'
+import { AntigravityAdapter } from './antigravity'
 import { DeepSeekHarnessAdapter } from './deepseek-harness'
-import { YuanbaoAdapter } from './yuanbao'
 
 export type AdapterFactory = () => ToolAdapter
 
@@ -19,9 +18,8 @@ const factories: AdapterFactory[] = [
   () => new ClaudeCodeAdapter(),
   () => new WorkBuddyAdapter(),
   () => new CodeBuddyAdapter(),
-  () => new CursorAdapter(),
-  () => new DeepSeekHarnessAdapter(),
-  () => new YuanbaoAdapter()
+  () => new AntigravityAdapter(),
+  () => new DeepSeekHarnessAdapter()
 ]
 
 export function registerAdapter(factory: AdapterFactory): void {

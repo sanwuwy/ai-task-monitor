@@ -92,7 +92,7 @@ ON CONFLICT(id) DO UPDATE SET
   model = COALESCE(excluded.model, tasks.model),
   status = excluded.status,
   last_event_at = MAX(excluded.last_event_at, tasks.last_event_at),
-  ended_at = COALESCE(excluded.ended_at, tasks.ended_at),
+  ended_at = CASE WHEN excluded.status = 'ended' THEN COALESCE(excluded.ended_at, tasks.ended_at) ELSE NULL END,
   duration_ms = excluded.duration_ms,
   cost_usd = excluded.cost_usd,
   cost_known = excluded.cost_known,

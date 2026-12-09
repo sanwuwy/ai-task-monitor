@@ -76,8 +76,7 @@ export const PROCESS_MATCHERS: Record<string, string[]> = {
   'deepseek-harness': ['dsh-desktop', 'deepseek harness'],
   codebuddy: ['codebuddy'],
   workbuddy: ['workbuddy'],
-  cursor: ['cursor'],
-  yuanbao: ['yuanbao', '元宝']
+  antigravity: ['antigravity', '/.gemini/bin/agy']
 }
 
 const APP_BUNDLES: Record<string, string[]> = {
@@ -86,8 +85,7 @@ const APP_BUNDLES: Record<string, string[]> = {
   'deepseek-harness': ['/Applications/DeepSeek Harness.app'],
   codebuddy: ['/Applications/CodeBuddy CN.app', '/Applications/CodeBuddy.app'],
   workbuddy: ['/Applications/WorkBuddy.app', '/Applications/WorkBuddy AI.app'],
-  cursor: ['/Applications/Cursor.app'],
-  yuanbao: ['/Applications/Yuanbao.app', '/Applications/元宝.app']
+  antigravity: ['/Applications/Antigravity.app']
 }
 
 /** 安装状态探测：应用包 / 数据目录 / 命令行可执行文件 */
@@ -102,9 +100,8 @@ export function isInstalled(toolId: string, dataPath: string | null): boolean {
       'claude-code': [homePath('.claude')],
       codebuddy: [homePath('.codebuddy')],
       workbuddy: [homePath('.workbuddy')],
-      cursor: [homePath('.cursor')],
-      'deepseek-harness': [join(appSupportDir(), '@deepseek-ai')],
-      yuanbao: [join(appSupportDir(), 'com.tencent.yuanbao')]
+      antigravity: [homePath('.gemini', 'antigravity')],
+      'deepseek-harness': [join(appSupportDir(), '@deepseek-ai')]
     }
     for (const p of cliPaths[toolId] ?? []) {
       if (existsSync(p)) return true

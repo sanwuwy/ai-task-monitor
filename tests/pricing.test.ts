@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { PRICING_SEED } from '@shared/defaults'
 import type { PricingRow } from '@shared/types'
-import { computeCost, matchPrice } from '../src/main/core/pricing'
+import { CNY_TO_USD, computeCost, matchPrice } from '../src/main/core/pricing'
 
 const ROWS: PricingRow[] = [
   { id: 'sonnet', provider: 'Anthropic', match: 'claude-sonnet*', inputPerM: 3, outputPerM: 15, cacheReadPerM: 0.3, cacheWritePerM: 3.75, status: 'verified' },
@@ -84,5 +85,47 @@ describe('computeCost', () => {
       null
     )
     expect(cost).toBe(0)
+  })
+})
+
+describe('PRICING_SEED 新增模型与前缀归一', () => {
+  it('命中 Gemini 4 全系官方单价（含隐式缓存读）', () => {
+    const neon = matchPrice('gemini-4-neon-high', PRICING_SEED)
+    expect(neon.pending).toBe(false)
+    expect(neon.row?.id).toBe('google-gemini-4-neon')
+    const neonCost = computeCost(
+      { inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 0, reasoningTokens: 0 },
+      neon.row
+    )
+    expect(neonCost).toBeCloseTo(3 + 15 + 0.15, 6)
+
+    const hydrogen = matchPrice('gemini-4-hydrogen-medium', PRICING_SEED)
+    expect(hydrogen.pending).toBe(false)
+    expect(hydrogen.row?.id).toBe('google-gemini-4-hydrogen')
+
+    const carbon = matchPrice('gemini-4-carbon-high', PRICING_SEED)
+    expect(carbon.pending).toBe(false)
+    expect(carbon.row?.id).toBe('google-gemini-4-carbon')
+  })
+
+  it('命中 Kimi K3.1 Pro 与 Step 5（CNY 折算 USD）', () => {
+    const kimi = matchPrice('kimi-k3.1-pro', PRICING_SEED)
+    expect(kimi.pending).toBe(false)
+    expect(kimi.row?.id).toBe('moonshot-kimi-k3.1-pro')
+
+    const step = matchPrice('step-5', PRICING_SEED)
+    expect(step.pending).toBe(false)
+    expect(step.row?.id).toBe('stepfun-step-5')
+    const cost = computeCost(
+      { inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 0, reasoningTokens: 0 },
+      step.row
+    )
+    expect(cost).toBeCloseTo((7 + 20 + 0.7) / CNY_TO_USD, 5)
+  })
+
+  it('剥离 custom-local: 前缀并命中对应官方单价', () => {
+    const matched = matchPrice('custom-local:deepseek-v4-flash', PRICING_SEED)
+    expect(matched.pending).toBe(false)
+    expect(matched.row?.id).toBe('deepseek-v4-flash-legacy')
   })
 })

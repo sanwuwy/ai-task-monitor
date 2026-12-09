@@ -14,11 +14,16 @@ const COPY_DIR = join(tmpdir(), 'ai-task-monitor-snapshots')
 
 function signatureOf(file: string): string {
   const stat = statSync(file)
+  const wal = `${file}-wal`
+  if (existsSync(wal)) {
+    const walStat = statSync(wal)
+    return `${stat.mtimeMs}:${stat.size}|${walStat.mtimeMs}:${walStat.size}`
+  }
   return `${stat.mtimeMs}:${stat.size}`
 }
 
 /**
- * 只读打开外部 SQLite（如 WorkBuddy / Cursor 的库）。
+ * 只读打开外部 SQLite（如 WorkBuddy / Antigravity 的库）。
  * 若因 WAL 锁无法只读打开，则拷贝快照到临时目录后读取，绝不写入外部库。
  */
 export function withReadonlyDb<T>(file: string, fn: (db: Database.Database) => T): T | null {
@@ -83,7 +88,7 @@ export function closeAllReadonly(): void {
   for (const [file, entry] of Array.from(cache.entries())) closeEntry(file, entry)
 }
 
-/** 读取 sqlite 的 ItemTable 键值（Cursor state.vscdb 结构） */
+/** 读取 sqlite 的 ItemTable 键值（通用结构） */
 export function readItemTable(db: Database.Database, keys: string[]): string[] {
   const hasTable = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ItemTable'")

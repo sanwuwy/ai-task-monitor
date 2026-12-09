@@ -112,7 +112,7 @@ export function AdapterSettings(): JSX.Element {
           />
           <NumberRow
             label="桌面端数据库轮询"
-            hint="WorkBuddy / Cursor 等 SQLite 数据源的读取间隔"
+            hint="WorkBuddy / Antigravity 等 SQLite 数据源的读取间隔"
             value={settings.desktopPollMs}
             unit="ms"
             min={3000}
@@ -287,7 +287,7 @@ export function AdapterSettings(): JSX.Element {
           <div className="flex items-center justify-between gap-4">
             <div>
               <p className="text-body text-fg-hi">启用网页桥接</p>
-              <p className="mt-0.5 text-caption text-fg-lo">为元宝与 DeepSeek 网页端提供上报端口</p>
+              <p className="mt-0.5 text-caption text-fg-lo">为 DeepSeek 网页端提供上报端口</p>
             </div>
             <Toggle checked={settings.bridgeEnabled} onChange={(value) => patch({ bridgeEnabled: value })} />
           </div>

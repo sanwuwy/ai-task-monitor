@@ -5,7 +5,6 @@ import { dirname } from 'node:path'
 import type { BridgePayload, BridgeStatus } from '@shared/types'
 
 const ALLOWED_ORIGINS = new Set([
-  'https://yuanbao.tencent.com',
   'https://chat.deepseek.com',
   'https://www.deepseek.com'
 ])
@@ -114,7 +113,7 @@ export class BridgeServer {
 
     const url = req.url ?? '/'
     if (req.method === 'GET' && (url === '/v1/health' || url === '/health')) {
-      this.json(res, 200, { ok: true, tools: ['yuanbao', 'deepseek-harness'], version: 1 })
+      this.json(res, 200, { ok: true, tools: ['deepseek-harness'], version: 1 })
       return
     }
     if (req.method !== 'POST' || url !== '/v1/usage') {
@@ -166,7 +165,7 @@ export class BridgeServer {
     if (!data || typeof data !== 'object') return null
     const obj = data as Record<string, unknown>
     const tool = obj.tool
-    if (tool !== 'yuanbao' && tool !== 'deepseek-harness') return null
+    if (tool !== 'deepseek-harness') return null
     const sessionId = typeof obj.sessionId === 'string' ? obj.sessionId.slice(0, 200) : ''
     if (!sessionId) return null
     return {

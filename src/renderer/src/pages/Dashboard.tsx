@@ -127,7 +127,7 @@ export function Dashboard(): JSX.Element {
                 <EmptyState
                   icon={<Sparkles size={20} />}
                   title="暂无进行中的 AI 任务"
-                  description="开始使用 Codex、Claude Code、CodeBuddy、WorkBuddy、Cursor 或元宝，任务会自动出现在这里。若某个工具始终无数据，请到「适配器」页查看采集通道状态。"
+                  description="开始使用 Codex、Claude Code、CodeBuddy、WorkBuddy、DeepSeek Harness 或 Antigravity，任务会自动出现在这里。若某个工具始终无数据，请到「适配器」页查看采集通道状态。"
                 />
               </Card>
             ) : (

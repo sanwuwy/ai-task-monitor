@@ -179,3 +179,35 @@ export function seedPricingIfEmpty(db: Database.Database): void {
   replacePricing(db, PRICING_SEED)
   console.log(`[db] seeded ${PRICING_SEED.length} pricing rows`)
 }
+
+/** 为老库增量补入新发布的官方价目种子行，不覆盖用户已有行 */
+export function syncMissingPricingSeed(db: Database.Database): number {
+  const insert = db.prepare(
+    `INSERT OR IGNORE INTO pricing (id, provider, match, input_per_m, output_per_m, cache_read_per_m, cache_write_per_m, status, source, note, peak_json, currency)
+     VALUES (@id, @provider, @match, @inputPerM, @outputPerM, @cacheReadPerM, @cacheWritePerM, @status, @source, @note, @peakJson, @currency)`
+  )
+  let added = 0
+  const tx = db.transaction((list: PricingRow[]) => {
+    for (const row of list) {
+      const status = row.status === 'verified' ? 'verified' : 'pending'
+      const info = insert.run({
+        id: row.id,
+        provider: row.provider || '未知',
+        match: row.match,
+        inputPerM: status === 'verified' ? Math.max(0, row.inputPerM || 0) : 0,
+        outputPerM: status === 'verified' ? Math.max(0, row.outputPerM || 0) : 0,
+        cacheReadPerM: status === 'verified' ? Math.max(0, row.cacheReadPerM || 0) : 0,
+        cacheWritePerM: status === 'verified' ? Math.max(0, row.cacheWritePerM || 0) : 0,
+        status,
+        source: row.source ?? null,
+        note: row.note ?? null,
+        peakJson: status === 'verified' ? serializePeak(row) : null,
+        currency: row.currency === 'CNY' ? 'CNY' : 'USD'
+      })
+      added += info.changes
+    }
+  })
+  tx(PRICING_SEED)
+  if (added > 0) console.log(`[db] synced ${added} new pricing seed rows`)
+  return added
+}

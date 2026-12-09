@@ -9,8 +9,7 @@ export type ToolId =
   | 'deepseek-harness'
   | 'codebuddy'
   | 'workbuddy'
-  | 'cursor'
-  | 'yuanbao'
+  | 'antigravity'
 
 export const TOOL_IDS: ToolId[] = [
   'codex',
@@ -18,8 +17,7 @@ export const TOOL_IDS: ToolId[] = [
   'deepseek-harness',
   'codebuddy',
   'workbuddy',
-  'cursor',
-  'yuanbao'
+  'antigravity'
 ]
 
 export type TaskStatus = 'running' | 'idle' | 'ended'
@@ -315,17 +313,6 @@ export interface TaskTurn {
   costUsd: number
 }
 
-export interface TaskTurn {
-  id: number
-  startedAt: number
-  endedAt: number | null
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheWriteTokens: number
-  costUsd: number
-}
-
 export interface TaskDetail {
   task: TaskSnapshot
   events: UsageEventItem[]
@@ -385,7 +372,7 @@ export interface StatsPayload {
 
 /** 网页端脚本上报的原始载荷（桥接服务与适配器共用） */
 export interface BridgePayload {
-  tool: 'yuanbao' | 'deepseek-harness'
+  tool: 'deepseek-harness'
   sessionId: string
   title?: string
   model?: string
@@ -452,18 +439,11 @@ export const TOOL_META: Record<ToolId, ToolMeta> = {
     color: '#7C6BFF',
     dataHint: '~/.workbuddy/workbuddy.db'
   },
-  cursor: {
-    id: 'cursor',
-    displayName: 'Cursor',
-    vendor: 'Anysphere',
-    color: '#60A5FA',
-    dataHint: 'App Support/Cursor/User/globalStorage/state.vscdb'
-  },
-  yuanbao: {
-    id: 'yuanbao',
-    displayName: '元宝',
-    vendor: 'Tencent',
-    color: '#FBBF24',
-    dataHint: '网页桥接上报（无本地会话落盘）'
+  antigravity: {
+    id: 'antigravity',
+    displayName: 'Antigravity',
+    vendor: 'Google',
+    color: '#38BDF8',
+    dataHint: '~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl'
   }
 }

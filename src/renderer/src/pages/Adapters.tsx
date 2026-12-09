@@ -96,7 +96,7 @@ export function Adapters(): JSX.Element {
     }
   }
 
-  const copyScript = async (tool: 'yuanbao' | 'deepseek-harness'): Promise<void> => {
+  const copyScript = async (tool: 'deepseek-harness'): Promise<void> => {
     const script = await window.monitor.getBridgeScript(tool)
     await navigator.clipboard.writeText(script)
     notify(`${toolName(tool)} 上报脚本已复制，安装到油猴后刷新页面即可`)
@@ -207,7 +207,7 @@ export function Adapters(): JSX.Element {
       <Card className="space-y-4">
         <SectionTitle
           title="网页端桥接"
-          hint="元宝与 DeepSeek 网页端的真实用量需由脚本上报到本机端口"
+          hint="DeepSeek 网页端的真实用量需由脚本上报到本机端口"
           action={
             <div className="flex items-center gap-1.5">
               <Waves size={13} className={bridge?.listening ? 'text-accent-cyan' : 'text-fg-lo'} />
@@ -241,10 +241,6 @@ export function Adapters(): JSX.Element {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => void copyScript('yuanbao')} className="btn">
-            <Copy size={13} />
-            <span className="text-caption">复制元宝脚本</span>
-          </button>
           <button type="button" onClick={() => void copyScript('deepseek-harness')} className="btn">
             <Copy size={13} />
             <span className="text-caption">复制 DeepSeek 脚本</span>
@@ -261,8 +257,8 @@ export function Adapters(): JSX.Element {
         <div className="flex items-start gap-2 rounded-xl border border-accent-cyan/15 bg-accent-cyan/[0.04] px-3 py-2.5">
           <ShieldCheck size={14} className="mt-0.5 shrink-0 text-accent-cyan" />
           <p className="text-caption leading-relaxed text-fg-mid">
-            桥接仅监听 127.0.0.1，校验 X-Bridge-Token 与来源白名单（yuanbao.tencent.com /
-            chat.deepseek.com），限制 64KB 请求体与 30 次/秒；脚本不会读取或上传任何对话正文，只上报 token 计数。
+            桥接仅监听 127.0.0.1，校验 X-Bridge-Token 与来源白名单（chat.deepseek.com），限制 64KB
+            请求体与 30 次/秒；脚本不会读取或上传任何对话正文，只上报 token 计数。
           </p>
         </div>
       </Card>

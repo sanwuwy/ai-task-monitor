@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import Database from 'better-sqlite3'
 import { runMigrations } from './migrations'
-import { seedPricingIfEmpty } from './repositories/settings'
+import { seedPricingIfEmpty, syncMissingPricingSeed } from './repositories/settings'
 
 let instance: Database.Database | null = null
 
@@ -19,6 +19,7 @@ export function openDatabase(file: string): Database.Database {
 
   runMigrations(db)
   seedPricingIfEmpty(db)
+  syncMissingPricingSeed(db)
 
   instance = db
   console.log(`[db] opened ${file}`)

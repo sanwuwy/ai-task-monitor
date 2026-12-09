@@ -220,6 +220,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_unique ON task_turns(task_id, starte
     up: (db) => {
       db.exec(`ALTER TABLE usage_events ADD COLUMN model TEXT;`)
     }
+  },
+  {
+    /** v11：移除 Cursor 适配器，清理其适配器状态行（历史任务保留展示） */
+    version: 11,
+    name: 'cleanup-cursor-adapter',
+    up: (db) => {
+      db.exec(`DELETE FROM adapter_state WHERE id = 'cursor';`)
+    }
+  },
+  {
+    /** v12：移除元宝适配器，清理其适配器状态行（历史任务保留展示） */
+    version: 12,
+    name: 'cleanup-yuanbao-adapter',
+    up: (db) => {
+      db.exec(`DELETE FROM adapter_state WHERE id = 'yuanbao';`)
+    }
   }
 ]
 

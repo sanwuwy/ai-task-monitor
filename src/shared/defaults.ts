@@ -45,6 +45,9 @@ const OPENAI_SRC = 'https://platform.openai.com/docs/pricing'
 const DEEPSEEK_SRC = 'https://api-docs.deepseek.com/quick_start/pricing'
 const ZHIPU_SRC = 'https://docs.bigmodel.cn/cn/guide/start/pricing'
 const TENCENT_SRC = 'https://cloud.tencent.com/document/api/266/130055'
+const GOOGLE_SRC = 'https://ai.google.dev/gemini-api/docs/pricing'
+const MOONSHOT_SRC = 'https://platform.moonshot.ai/docs/pricing/chat'
+const STEPFUN_SRC = 'https://platform.stepfun.com/docs/pricing/details'
 
 /**
  * 价目表种子（单位：美元 / 百万 token，Standard 档）。
@@ -190,6 +193,17 @@ export const PRICING_SEED: PricingRow[] = [
   { id: 'tencent-hy4-preview', provider: 'Tencent', match: 'hy4-preview*', inputPerM: 6, outputPerM: 18, cacheReadPerM: 0.3, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: TENCENT_SRC, note: '与 Hy4 同价：¥6/¥18（命中 ¥0.3）/百万' },
   { id: 'tencent-hy4-flash', provider: 'Tencent', match: 'hy4-flash*', inputPerM: 0.5, outputPerM: 2, cacheReadPerM: 0.02, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: TENCENT_SRC, note: 'Hy4 flash：¥0.5/¥2（命中 ¥0.02）/百万' },
   { id: 'tencent-hy3', provider: 'Tencent', match: 'hy3*', inputPerM: 1, outputPerM: 4, cacheReadPerM: 0.25, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: TENCENT_SRC, note: 'Hy3：¥1/¥4（命中 ¥0.25）/百万' },
+
+  // ── Google Gemini 4（官方 Gemini API Pricing 页）──────────────
+  { id: 'google-gemini-4-carbon', provider: 'Google', match: 'gemini-4-carbon*', inputPerM: 4, outputPerM: 20, cacheReadPerM: 0.2, cacheWritePerM: 0, status: 'verified', source: GOOGLE_SRC, note: '2026-12 起标准价（隐式缓存读 95% 折扣）' },
+  { id: 'google-gemini-4-neon', provider: 'Google', match: 'gemini-4-neon*', inputPerM: 3, outputPerM: 15, cacheReadPerM: 0.15, cacheWritePerM: 0, status: 'verified', source: GOOGLE_SRC, note: '隐式缓存读 95% 折扣' },
+  { id: 'google-gemini-4-hydrogen', provider: 'Google', match: 'gemini-4-hydrogen*', inputPerM: 1.5, outputPerM: 7.5, cacheReadPerM: 0.075, cacheWritePerM: 0, status: 'verified', source: GOOGLE_SRC, note: '隐式缓存读 95% 折扣' },
+
+  // ── Moonshot Kimi（官方 Pricing 页）───────────────────────────
+  { id: 'moonshot-kimi-k3.1-pro', provider: 'Moonshot', match: 'kimi-k3.1-pro*', inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.2, cacheWritePerM: 2, status: 'verified', source: MOONSHOT_SRC, note: '5m 缓存写入价 $2（1h 为 $4）；高速版价格翻倍' },
+
+  // ── 阶跃星辰 StepFun（官方人民币价 ÷ 7.1）────────────────────
+  { id: 'stepfun-step-5', provider: 'StepFun', match: 'step-5*', inputPerM: 7, outputPerM: 20, cacheReadPerM: 0.7, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: STEPFUN_SRC, note: '官方 ¥7/¥20（命中 ¥0.7）/百万（人民币报价，入库按 7.1 折美元）' },
 
   // ── 待确认：官方价目表未列，禁止推算 ────────────────────────
   { id: 'tencent-hy-free', provider: 'Tencent', match: 'hy4-free*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: 'WorkBuddy 免费档位（-free），官方无单价' },
