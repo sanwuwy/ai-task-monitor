@@ -291,4 +291,48 @@ describe('TaskMachine 计费与汇总', () => {
     expect(resumed.status).toBe('running')
     expect(resumed.endedAt).toBeUndefined()
   })
+
+  it('纯元信息补录不推进历史任务的 lastEventAt 也不复活已结束状态', () => {
+    const machine = makeMachine()
+    const oldTs = Date.now() - 10 * 86_400_000
+    machine.ingest(
+      delta({
+        ts: oldTs,
+        tool: 'codebuddy',
+        externalSessionId: 'old-cb',
+        model: undefined,
+        title: '旧名',
+        keepSession: true,
+        dedupeKey: 'usage-old'
+      })
+    )
+    const before = machine.list()[0]
+    expect(before.status).toBe('ended')
+    expect(before.lastEventAt).toBe(oldTs)
+
+    // 几天后适配器补录模型/权威标题（使用 Date.now()，无用量、无轮次信号）
+    machine.ingest(
+      delta({
+        ts: Date.now(),
+        tool: 'codebuddy',
+        externalSessionId: 'old-cb',
+        model: 'codex-mini',
+        title: '权威新名',
+        authoritativeTitle: true,
+        keepSession: true,
+        skipEventLog: true,
+        tokensSource: 'unavailable',
+        inputTokens: 0,
+        outputTokens: 0,
+        dedupeKey: 'meta-sync'
+      })
+    )
+    const after = machine.list()[0]
+    expect(after.title).toBe('权威新名')
+    expect(after.model).toBe('codex-mini')
+    expect(after.costKnown).toBe(true)
+    expect(after.status).toBe('ended')
+    expect(after.lastEventAt).toBe(oldTs)
+    expect(after.endedAt).toBe(oldTs)
+  })
 })

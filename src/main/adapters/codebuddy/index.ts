@@ -309,7 +309,7 @@ export class CodeBuddyAdapter extends BaseAdapter {
         this.push({
           tool: this.id,
           externalSessionId: conversation.conversationId,
-          ts: Date.now(),
+          ts: conversation.mtimeMs,
           title: titles.get(conversation.conversationId),
           project: this.ideProjects.get(conversation.conversationId),
           model,

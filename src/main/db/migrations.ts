@@ -248,6 +248,23 @@ DELETE FROM tasks WHERE tool = 'codebuddy';
 DELETE FROM file_cursors WHERE path LIKE '%/.codebuddy/projects/%' OR path LIKE '%\\.codebuddy\\projects\\%' OR path LIKE 'cbide:%';
 `)
     }
+  },
+  {
+    /** v14：修复纯元信息推送污染历史任务 last_event_at 与状态的问题 */
+    version: 14,
+    name: 'fix-meta-polluted-last-event',
+    up: (db) => {
+      db.exec(`
+UPDATE tasks
+   SET last_event_at = (SELECT MAX(e.ts) FROM usage_events e WHERE e.task_id = tasks.id),
+       status = 'ended',
+       ended_at = (SELECT MAX(e.ts) FROM usage_events e WHERE e.task_id = tasks.id),
+       duration_ms = MAX(0, (SELECT MAX(e.ts) FROM usage_events e WHERE e.task_id = tasks.id) - started_at)
+ WHERE state_source = 'none'
+   AND EXISTS (SELECT 1 FROM usage_events e WHERE e.task_id = tasks.id)
+   AND last_event_at > (SELECT MAX(e.ts) FROM usage_events e WHERE e.task_id = tasks.id) + 60000;
+`)
+    }
   }
 ]
 

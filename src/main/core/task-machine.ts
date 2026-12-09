@@ -268,6 +268,15 @@ export class TaskMachine {
       task.tokensSource = delta.tokensSource
     }
 
+    // 纯元信息补录（仅同步 title / model / workspace / project，无用量、无轮次、无结束/强激活信号）：
+    // 只更新元数据并刷新计费标记，严禁改写 lastEventAt 或把已结束的历史任务复活为运行中
+    const metaOnly = signalOnly && !delta.endSignal && !delta.forceActive
+    if (metaOnly) {
+      this.recalculate(task, now)
+      this.dirty.add(taskId)
+      return { applied: true, taskId }
+    }
+
     task.lastEventAt = Math.max(task.lastEventAt, eventTs)
 
     // 当次问答边界：来自工具自身的 turn 事件（Codex task_started/task_complete、
