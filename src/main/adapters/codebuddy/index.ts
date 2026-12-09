@@ -1,27 +1,46 @@
-import { promises as fsp } from 'node:fs'
+import { existsSync, promises as fsp } from 'node:fs'
 import { basename, join } from 'node:path'
-import { dayKey } from '@shared/format'
 import type { AdapterCapabilities, ToolId } from '@shared/types'
 import type { AdapterContext } from '../base'
 import { BaseAdapter, emptyUsage, type DetectResult } from '../base'
 import { JsonlTailer, type LineContext } from '../../collectors/jsonl-tailer'
-import { TOOL_PATHS, appSupportDir, firstExisting } from '../../collectors/paths'
+import { TOOL_PATHS, appSupportDir, firstExisting, homePath } from '../../collectors/paths'
 import { isInstalled } from '../../collectors/process-probe'
+import { withReadonlyDb } from '../../collectors/sqlite-reader'
 import {
   listCbIdeConversations,
+  listCbIdeWorkspaceModels,
   readCbIdeModels,
   readCbIdeProjects,
   readCbIdeRequests,
   readCbIdeTitles,
-  readCbIdeWorkspaceModels,
-  listCbIdeWorkspaceModels
+  readCbIdeWorkspaceModels
 } from '../../collectors/codebuddy-ide'
+import {
+  buildCodeBuddyDelta,
+  extractCodeBuddySessionId,
+  isIgnoredCodeBuddyJsonl,
+  parseCodeBuddyLine,
+  projectFromCwd,
+  type CodeBuddyDbMeta
+} from './parser'
+
+interface CbDbRow {
+  id: string
+  title: string
+  custom_title: string | null
+  workspace: string
+  workspace_display_name: string | null
+  status: string
+  runtime_provider: string | null
+  runtime_session_id: string | null
+  last_message_at: number
+}
 
 /**
- * CodeBuddy 适配器。
- * 数据源：~/.codebuddy/projects/<slug>/<sessionId>.jsonl
- * 行结构：{ id, timestamp(ms), type:"message", role, sessionId, cwd, providerData:{ model, rawUsage } }
- * rawUsage 同时存在两套命名（OpenAI 与字节风格），优先取 prompt/completion + cache_hit/write。
+ * CodeBuddy 适配器（兼容 5.0 cbc/ACP 与 4.x IDE 插件双通道）。
+ * - 5.0 主通道：~/.codebuddy/projects/<slug>/<sessionId>.jsonl + ~/.codebuddy/codebuddy.db
+ * - 4.x 兼容通道：CodeBuddyExtension/Data/.../history/<ws>/<convId>/index.json（仅对尚未迁入 5.0 JSONL 的会话生效）
  */
 export class CodeBuddyAdapter extends BaseAdapter {
   readonly id: ToolId = 'codebuddy'
@@ -36,21 +55,23 @@ export class CodeBuddyAdapter extends BaseAdapter {
   private tailer: JsonlTailer | null = null
   private activityTimer: NodeJS.Timeout | null = null
   private ideTimer: NodeJS.Timeout | null = null
-  /** 会话索引文件 → 上次处理的 mtime，避免重复解压/解析 */
+  private dbTimer: NodeJS.Timeout | null = null
   private readonly ideMtime = new Map<string, number>()
-  /** convId → 项目名 */
   private ideProjects = new Map<string, string>()
   private ideProjectsAt = 0
-  /** 会话 → 模型（来自插件 message-queue 缓存） */
   private ideModels = new Map<string, string>()
   private ideModelsAt = 0
-  /** 已推送过的「会话:模型」，避免每轮扫描重复发事件 */
   private readonly ideModelPushed = new Set<string>()
-  /** 已计入的请求指纹：同一会话的多个副本（切号复制）只算一次 */
   private readonly ideFingerprints = new Set<string>()
-  /** 上一轮仍然活跃的对话 id，用于发结束信号 */
   private activeSessions = new Set<string>()
   private readonly models = new Map<string, string>()
+  private readonly aiTitles = new Map<string, string>()
+  private readonly dbMetaMap = new Map<string, CodeBuddyDbMeta>()
+  private readonly lastDbStatus = new Map<string, string>()
+  private readonly seenJsonlSessions = new Set<string>()
+  private readonly jsonlSessions = new Set<string>()
+  private jsonlScanAt = 0
+  private readonly ioBucket = new Map<string, number>()
 
   async detect(): Promise<DetectResult> {
     const spec = TOOL_PATHS.codebuddy()
@@ -64,13 +85,16 @@ export class CodeBuddyAdapter extends BaseAdapter {
 
   protected async onStart(ctx: AdapterContext): Promise<void> {
     const root = this.dataPath
+    await this.refreshJsonlSessions()
+    this.refreshCodeBuddyDb(ctx, false)
+
     if (root) {
       this.tailer = new JsonlTailer({
         roots: [root],
         glob: '**/*.jsonl',
         depth: 3,
         debounceMs: ctx.settings().fileDebounceMs,
-        backfillDays: ctx.settings().backfillDays,
+        backfillDays: Math.max(ctx.settings().backfillDays, 30),
         maxBytesPerRead: 4 * 1024 * 1024,
         cursors: ctx.cursors,
         onLine: (line, meta) => this.handleLine(line, meta),
@@ -79,34 +103,147 @@ export class CodeBuddyAdapter extends BaseAdapter {
       await this.tailer.start()
     }
 
-    // projects/*.jsonl 只在会话落盘时写入；桌面对话没有 token 落盘。
-    // 注意：sessions/<pid>.json 是**进程存活心跳**（开着一秒一跳），
-    // 用它驱动 running 会造成「对话早已结束仍显示运行 10 小时」的假状态，
-    // 因此这里改用扩展日志的写入时间作为真实活动信号。
     const poll = (): void => {
       void this.pollActivity().catch((error) => this.fail(error, '读取会话活动失败'))
     }
     poll()
     this.activityTimer = setInterval(poll, Math.max(3000, ctx.settings().processProbeMs))
+
     const scanIde = (): void => {
       void this.scanIde(ctx).catch((error) => this.fail(error, '读取 IDE 会话索引失败'))
     }
     scanIde()
     this.ideTimer = setInterval(scanIde, 30_000)
-    console.log('[adapter:codebuddy] started (jsonl + activity + ide-index)')
+
+    this.dbTimer = setInterval(() => {
+      this.refreshCodeBuddyDb(ctx, true)
+    }, Math.max(5_000, ctx.settings().desktopPollMs))
+
+    console.log('[adapter:codebuddy] started (5.0 jsonl + codebuddy.db + ide-compat)')
   }
 
-  /**
-   * CodeBuddy IDE（桌面端 / JetBrains 插件）不写 JSONL，用量在
-   * CodeBuddyExtension/Data/<账号>/<IDE>/<账号>/history/<ws>/<convId>/index.json
-   * 的 requests[].usage。该方法按文件 mtime + 已处理的最大时间戳增量导入。
-   */
+  protected async onStop(): Promise<void> {
+    await this.tailer?.stop()
+    this.tailer = null
+    if (this.activityTimer) clearInterval(this.activityTimer)
+    this.activityTimer = null
+    if (this.ideTimer) clearInterval(this.ideTimer)
+    this.ideTimer = null
+    if (this.dbTimer) clearInterval(this.dbTimer)
+    this.dbTimer = null
+  }
+
+  /** 预扫描 ~/.codebuddy/projects 下已有的非空 5.0 会话，供旧 IDE 通道互斥跳过 */
+  private async refreshJsonlSessions(): Promise<void> {
+    const now = Date.now()
+    if (now - this.jsonlScanAt < 30_000) return
+    this.jsonlScanAt = now
+    const root = join(homePath('.codebuddy'), 'projects')
+    await collectNonEmptyJsonlSessions(root, 3, this.jsonlSessions)
+  }
+
+  /** 只读 ~/.codebuddy/codebuddy.db，同步权威会话标题、项目与运行状态 */
+  private refreshCodeBuddyDb(ctx: AdapterContext, emitLiveUpdates: boolean): void {
+    if (ctx.isPaused()) return
+    const dbPath = join(homePath('.codebuddy'), 'codebuddy.db')
+    if (!existsSync(dbPath)) return
+
+    withReadonlyDb(dbPath, (db) => {
+      const hasTable = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'conversations'")
+        .get() as { name: string } | undefined
+      if (!hasTable) return null
+
+      const rows = db
+        .prepare(
+          `SELECT id, title, custom_title, workspace, workspace_display_name, status,
+                  runtime_provider, runtime_session_id, last_message_at
+             FROM conversations
+            WHERE deleted_at IS NULL`
+        )
+        .all() as CbDbRow[]
+
+      const now = Date.now()
+      for (const row of rows) {
+        if (!row.id) continue
+        const resolvedTitle = row.custom_title?.trim() || row.title?.trim() || undefined
+        const workspace = row.workspace?.trim() || undefined
+        const project = row.workspace_display_name?.trim() || projectFromCwd(workspace)
+        const sessionId = row.runtime_session_id?.trim() || row.id
+        const prev = this.dbMetaMap.get(row.id)
+        const meta: CodeBuddyDbMeta = {
+          id: row.id,
+          title: resolvedTitle,
+          workspace,
+          project,
+          status: row.status,
+          runtimeProvider: row.runtime_provider ?? undefined,
+          runtimeSessionId: sessionId,
+          lastMessageAt: row.last_message_at
+        }
+        this.dbMetaMap.set(row.id, meta)
+        if (sessionId !== row.id) this.dbMetaMap.set(sessionId, meta)
+
+        const prevStatus = this.lastDbStatus.get(sessionId)
+        this.lastDbStatus.set(sessionId, row.status)
+        if (!emitLiveUpdates || !this.seenJsonlSessions.has(sessionId)) continue
+
+        if (resolvedTitle && prev?.title !== resolvedTitle && !this.aiTitles.has(sessionId)) {
+          this.push({
+            tool: this.id,
+            externalSessionId: sessionId,
+            ts: now,
+            title: resolvedTitle,
+            workspace,
+            project,
+            authoritativeTitle: true,
+            keepSession: true,
+            tokensSource: 'unavailable',
+            skipEventLog: true,
+            dedupeKey: `cb:dbtitle:${sessionId}:${resolvedTitle}`,
+            ...emptyUsage()
+          })
+        }
+
+        const isRunning = /running|streaming|inprogress/i.test(row.status)
+        const wasRunning = Boolean(prevStatus && /running|streaming|inprogress/i.test(prevStatus))
+        if (isRunning) {
+          this.emitState({
+            tool: this.id,
+            sessionId,
+            phase: 'active',
+            ts: now,
+            source: 'heartbeat',
+            title: resolvedTitle,
+            workspace,
+            project,
+            keepSession: true
+          })
+        } else if (wasRunning) {
+          this.emitState({
+            tool: this.id,
+            sessionId,
+            phase: 'end',
+            ts: now,
+            source: 'heartbeat',
+            title: resolvedTitle,
+            workspace,
+            project,
+            keepSession: true
+          })
+        }
+      }
+      return null
+    })
+  }
+
   private async scanIde(ctx: AdapterContext): Promise<void> {
     if (ctx.isPaused()) return
+    await this.refreshJsonlSessions()
+
     const dataRoot = join(appSupportDir(), 'CodeBuddyExtension', 'Data')
     const conversations = await listCbIdeConversations(dataRoot)
 
-    // 项目映射变动很少，5 分钟刷新一次
     if (Date.now() - this.ideProjectsAt > 300_000) {
       this.ideProjects = await readCbIdeProjects(
         join(
@@ -121,7 +258,6 @@ export class CodeBuddyAdapter extends BaseAdapter {
       this.ideProjectsAt = Date.now()
     }
 
-    // 模型缓存变动频繁（切模型即更新），60 秒刷新一次
     if (Date.now() - this.ideModelsAt > 60_000) {
       const fromQueue = await readCbIdeModels(
         join(
@@ -133,7 +269,6 @@ export class CodeBuddyAdapter extends BaseAdapter {
           'message-queue'
         )
       )
-      // 工作区索引覆盖更大：作为兜底（message-queue 的逐条值优先）
       const fromWorkspace = await listCbIdeWorkspaceModels(dataRoot)
       for (const [id, model] of fromWorkspace) {
         if (!fromQueue.has(id)) fromQueue.set(id, model)
@@ -142,32 +277,12 @@ export class CodeBuddyAdapter extends BaseAdapter {
       this.ideModelsAt = Date.now()
     }
 
-    // 模型与用量索引不是同一份文件，也不一定有会话目录：
-    // 先按映射把模型同步到已有任务，再决定是否需要继续扫用量。
-    for (const [convId, model] of this.ideModels) {
-      const key = `${convId}:${model}`
-      if (this.ideModelPushed.has(key)) continue
-      this.ideModelPushed.add(key)
-      this.push({
-        tool: this.id,
-        externalSessionId: convId,
-        ts: Date.now(),
-        model,
-        tokensSource: 'unavailable',
-        skipEventLog: true,
-        dedupeKey: `cbide:model:${key}`,
-        ...emptyUsage()
-      })
-    }
-
     if (conversations.length === 0) return
 
     const titlesByWs = new Map<string, Map<string, string>>()
     const modelsByWs = new Map<string, Map<string, string>>()
-
-    // 模型优先取 message-queue（逐条请求的真实值），缺失时用工作区索引的
-    // selectedModelId 兜底 —— 后者是常驻数据，覆盖范围更大。
     for (const conversation of conversations) {
+      if (this.jsonlSessions.has(conversation.conversationId)) continue
       let models = modelsByWs.get(conversation.workspaceIndex)
       if (!models) {
         models = await readCbIdeWorkspaceModels(conversation.workspaceIndex)
@@ -179,15 +294,15 @@ export class CodeBuddyAdapter extends BaseAdapter {
     }
 
     for (const conversation of conversations) {
-      // 标题/项目/模型与用量索引是不同文件，先无条件同步，避免「索引没变就不补模型」
+      // 互斥去重：5.0 已有原生或转换后的 JSONL 时，以 5.0 JSONL 为单一真值，跳过旧 IDE 索引
+      if (this.jsonlSessions.has(conversation.conversationId)) continue
+
       let titles = titlesByWs.get(conversation.workspaceIndex)
       if (!titles) {
         titles = await readCbIdeTitles(conversation.workspaceIndex)
         titlesByWs.set(conversation.workspaceIndex, titles)
       }
 
-      // 模型与用量来自不同文件：不论用量索引是否变化，都先把模型同步过去，
-      // 否则「会话没有新增请求」时它的模型永远不会被补上。
       const model = this.ideModels.get(conversation.conversationId)
       if (model && !this.ideModelPushed.has(`${conversation.conversationId}:${model}`)) {
         this.ideModelPushed.add(`${conversation.conversationId}:${model}`)
@@ -199,6 +314,7 @@ export class CodeBuddyAdapter extends BaseAdapter {
           project: this.ideProjects.get(conversation.conversationId),
           model,
           authoritativeTitle: true,
+          keepSession: true,
           tokensSource: 'unavailable',
           skipEventLog: true,
           dedupeKey: `cbide:model:${conversation.conversationId}:${model}`,
@@ -211,9 +327,6 @@ export class CodeBuddyAdapter extends BaseAdapter {
 
       const requests = await readCbIdeRequests(conversation)
       if (requests.length === 0) {
-        // 刚开的会话：index.json 要等一轮结束才写入 requests，
-        // 这里用目录的 mtime 作为「有人正在用」的信号先建任务，
-        // 否则用户在首轮回复完成前看不到任何实时任务。
         const fresh = Date.now() - conversation.mtimeMs < 10 * 60_000
         const key = `cbide:new:${conversation.conversationId}`
         if (fresh && !this.ideModelPushed.has(key)) {
@@ -226,6 +339,7 @@ export class CodeBuddyAdapter extends BaseAdapter {
             project: this.ideProjects.get(conversation.conversationId),
             model: this.ideModels.get(conversation.conversationId),
             authoritativeTitle: Boolean(titles.get(conversation.conversationId)),
+            keepSession: true,
             tokensSource: 'unavailable',
             skipEventLog: true,
             allowCreate: true,
@@ -236,14 +350,10 @@ export class CodeBuddyAdapter extends BaseAdapter {
         continue
       }
 
-      // 最后一条请求没有后续请求可参照，用文件 mtime 作为这一轮的结束
       const last = requests[requests.length - 1]
       if (!last.endTs || last.endTs < last.ts) last.endTs = conversation.mtimeMs
-
       const cursorKey = `cbide:${conversation.filePath}`
       const cursor = ctx.cursors.get(cursorKey)
-      // 游标存的是「已处理的最大请求时间」，但历史版本写过文件 mtime（更大），
-      // 会导致后续请求全部被判定为「已处理」而永久跳过 —— 这里检测到异常值就重置。
       const maxRequestTs = requests[requests.length - 1].ts
       let since = cursor?.offset ?? 0
       if (since > maxRequestTs) since = 0
@@ -252,7 +362,6 @@ export class CodeBuddyAdapter extends BaseAdapter {
 
       for (const request of requests) {
         if (request.ts <= since) continue
-        // 副本之间逐字重放，指纹相同；跨文件、跨轮扫描都只计一次
         if (this.ideFingerprints.has(request.fingerprint)) continue
         this.ideFingerprints.add(request.fingerprint)
         this.push({
@@ -269,15 +378,12 @@ export class CodeBuddyAdapter extends BaseAdapter {
           cacheWriteTokens: request.usage.cacheWrite,
           reasoningTokens: 0,
           tokensSource: 'native',
-          // IDE 的一次对话就是一个任务，跨天也不拆；
-          // 每次请求都是一轮问答，用它刷新「本轮开始」
           keepSession: true,
           turnStart: true,
           dedupeKey: `cbide:${request.fingerprint}`
         })
       }
 
-      // 本轮结束：给最后一条请求补 turnEnd，否则已结束任务的耗时恒为 0
       if (last.endTs > last.ts) {
         this.push({
           tool: this.id,
@@ -296,20 +402,11 @@ export class CodeBuddyAdapter extends BaseAdapter {
       }
 
       if (this.ideFingerprints.size > 200_000) this.ideFingerprints.clear()
-      const maxTs = Math.max(requests[requests.length - 1].ts, last.endTs)
-      // 只记录请求自身的时间：用文件 mtime 会把「之后写入的请求」误判为已处理
       ctx.cursors.set(cursorKey, Math.max(requests[requests.length - 1].ts, since), null, conversation.mtimeMs)
     }
   }
 
-  /**
-   * CodeBuddy 桌面端没有 hook，但每个对话会在
-   * AppSupport/CodeBuddy CN/User/globalStorage/tencent-cloud.coding-copilot/edit-sessions/
-   * 下维护一个 <conversationId>.json，字段 updatedAt 只在真正产生编辑时刷新。
-   *
-   * 这是会话级的运行时文件，比「应用日志有没有写入」准确得多 ——
-   * 后者会把「IDE 开着」误判成「任务在跑」。
-   */
+  /** 兼容旧版 4.x edit-sessions；5.0 中该目录为空时零开销退出 */
   private async pollActivity(): Promise<void> {
     if (!this.ctx || this.ctx.isPaused()) return
     const dir = join(
@@ -334,10 +431,9 @@ export class CodeBuddyAdapter extends BaseAdapter {
 
     for (const name of names) {
       if (!name.endsWith('.json')) continue
-      const file = join(dir, name)
       let raw: string
       try {
-        raw = await fsp.readFile(file, 'utf8')
+        raw = await fsp.readFile(join(dir, name), 'utf8')
       } catch {
         continue
       }
@@ -349,7 +445,7 @@ export class CodeBuddyAdapter extends BaseAdapter {
       }
       const updatedAt = typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0
       const conversationId =
-        typeof parsed.conversationId === 'string' ? parsed.conversationId : name.replace(/.json$/, '')
+        typeof parsed.conversationId === 'string' ? parsed.conversationId : name.replace(/\.json$/, '')
       if (!updatedAt || now - updatedAt > freshMs) continue
 
       alive.add(conversationId)
@@ -359,7 +455,6 @@ export class CodeBuddyAdapter extends BaseAdapter {
         phase: 'active',
         ts: updatedAt,
         source: 'io',
-        // IDE 的一次对话就是一个任务：中间停顿多久都不拆
         keepSession: true,
         title: 'CodeBuddy 会话',
         project: 'CodeBuddy',
@@ -367,7 +462,6 @@ export class CodeBuddyAdapter extends BaseAdapter {
       })
     }
 
-    // 之前活跃、现在不再更新 → 显式结束，避免一直挂着运行中
     for (const id of this.activeSessions) {
       if (alive.has(id)) continue
       this.emitState({
@@ -381,154 +475,114 @@ export class CodeBuddyAdapter extends BaseAdapter {
     this.activeSessions = alive
   }
 
-  protected async onStop(): Promise<void> {
-    await this.tailer?.stop()
-    this.tailer = null
-    if (this.activityTimer) clearInterval(this.activityTimer)
-    this.activityTimer = null
-    if (this.ideTimer) clearInterval(this.ideTimer)
-    this.ideTimer = null
-  }
-
   private handleLine(line: string, meta: LineContext): void {
+    if (isIgnoredCodeBuddyJsonl(meta.relPath)) return
     let obj: Record<string, unknown>
     try {
       obj = JSON.parse(line) as Record<string, unknown>
     } catch {
       return
     }
-    if (obj.type !== 'message') return
 
-    const sessionId =
-      str(obj.sessionId) ?? basename(meta.relPath).replace(/\.jsonl$/i, '') ?? meta.relPath
-    const cwd = str(obj.cwd)
-    const ts = msTimestamp(obj.timestamp) ?? Date.now()
-    const provider = isRecord(obj.providerData) ? obj.providerData : null
-    const model = provider ? str(provider.model) : undefined
-    if (model) this.models.set(sessionId, model)
+    const parsed = parseCodeBuddyLine(obj)
+    if (!parsed) return
 
-    const role = str(obj.role)
-    if (role === 'user') {
-      this.push({
-        tool: this.id,
-        externalSessionId: sessionId,
-        ts,
-        title: cwd ? basename(cwd) : undefined,
-        workspace: cwd,
-        model: this.models.get(sessionId),
-        tokensSource: 'native',
-        dedupeKey: `meta:${meta.relPath}`,
-        ...emptyUsage()
-      })
-      return
+    const sessionId = extractCodeBuddySessionId(meta.relPath, parsed.sessionId)
+    this.jsonlSessions.add(sessionId)
+    this.seenJsonlSessions.add(sessionId)
+
+    if (parsed.kind === 'title') {
+      if (this.aiTitles.get(sessionId) === parsed.title) return
+      this.aiTitles.set(sessionId, parsed.title)
     }
-    if (role !== 'assistant') return
+    if ((parsed.kind === 'user_turn' || parsed.kind === 'usage') && parsed.model) {
+      this.models.set(sessionId, parsed.model)
+    }
 
-    const raw = provider && isRecord(provider.rawUsage) ? provider.rawUsage : null
-    if (!raw) return
+    const dbMeta = this.dbMetaMap.get(sessionId)
+    this.markIo(sessionId, meta, parsed.cwd ?? dbMeta?.workspace, dbMeta)
 
-    const promptTotal = num(raw.prompt_tokens) || num(raw.input_tokens) || num(raw.inputTokens)
-    const cacheRead =
-      num(raw.prompt_cache_hit_tokens) ||
-      num(raw.cache_read_input_tokens) ||
-      num(isRecord(raw.prompt_tokens_details) ? raw.prompt_tokens_details.cached_tokens : 0)
-    const cacheWrite =
-      num(raw.prompt_cache_write_tokens) || num(raw.cache_creation_input_tokens) || 0
-    const output = num(raw.completion_tokens) || num(raw.output_tokens) || num(raw.outputTokens)
-    const reasoning =
-      num(raw.reasoning_tokens) ||
-      num(isRecord(raw.completion_tokens_details) ? raw.completion_tokens_details.reasoning_tokens : 0)
+    const delta = buildCodeBuddyDelta(parsed, {
+      sessionId,
+      relPath: meta.relPath,
+      offset: meta.offset,
+      aiTitle: this.aiTitles.get(sessionId),
+      dbMeta,
+      fallbackModel: this.models.get(sessionId)
+    })
+    this.push(delta)
 
-    if (promptTotal + output + cacheRead + cacheWrite === 0) return
+    // 实时回复完成（3 分钟内写入的文件）直接闭合运行时状态，无需等 90s 静默
+    if (parsed.kind === 'turn_end' && Date.now() - meta.mtimeMs <= 180_000) {
+      this.emitState({
+        tool: this.id,
+        sessionId,
+        phase: 'end',
+        ts: parsed.ts,
+        source: 'io',
+        title: this.aiTitles.get(sessionId) ?? dbMeta?.title,
+        workspace: parsed.cwd ?? dbMeta?.workspace,
+        project: dbMeta?.project ?? projectFromCwd(parsed.cwd ?? dbMeta?.workspace),
+        keepSession: true
+      })
+    }
+  }
 
-    const billableInput = Math.max(0, promptTotal - cacheRead)
-    const dedupe =
-      str(obj.id) ??
-      str(provider && provider.messageId) ??
-      `${meta.relPath}:${meta.offset}`
-
-    this.push({
+  private markIo(
+    sessionId: string,
+    meta: LineContext,
+    cwd: string | undefined,
+    dbMeta: CodeBuddyDbMeta | undefined
+  ): void {
+    if (Date.now() - meta.mtimeMs > 180_000) return
+    const bucket = Math.floor(Date.now() / 30_000)
+    if (this.ioBucket.get(sessionId) === bucket) return
+    this.ioBucket.set(sessionId, bucket)
+    this.emitState({
       tool: this.id,
-      externalSessionId: sessionId,
-      ts,
-      title: cwd ? basename(cwd) : undefined,
-      workspace: cwd,
-      model: model ?? this.models.get(sessionId),
-      inputTokens: billableInput,
-      outputTokens: output,
-      cacheReadTokens: cacheRead,
-      cacheWriteTokens: cacheWrite,
-      reasoningTokens: reasoning,
-      tokensSource: 'native',
-      dedupeKey: `msg:${dedupe}`
+      sessionId,
+      phase: 'active',
+      ts: Date.now(),
+      source: 'io',
+      title: this.aiTitles.get(sessionId) ?? dbMeta?.title,
+      workspace: cwd ?? dbMeta?.workspace,
+      project: dbMeta?.project ?? projectFromCwd(cwd ?? dbMeta?.workspace),
+      keepSession: true
     })
   }
 }
 
-/** 递归取目录内 *.log 的最新修改时间 */
-async function walkMaxMtime(dir: string, depth: number): Promise<number> {
-  if (depth < 0) return 0
-  let entries
-  try {
-    entries = await fsp.readdir(dir, { withFileTypes: true })
-  } catch {
-    return 0
-  }
-  let max = 0
-  for (const entry of entries) {
-    const full = join(dir, entry.name)
-    if (entry.isDirectory()) {
-      max = Math.max(max, await walkMaxMtime(full, depth - 1))
-      continue
-    }
-    if (!entry.name.endsWith('.log')) continue
+async function collectNonEmptyJsonlSessions(
+  root: string,
+  depth: number,
+  out: Set<string>
+): Promise<void> {
+  const visit = async (dir: string, left: number): Promise<void> => {
+    if (left < 0) return
+    let entries
     try {
-      const stat = await fsp.stat(full)
-      max = Math.max(max, stat.mtimeMs)
+      entries = await fsp.readdir(dir, { withFileTypes: true })
     } catch {
-      // 单文件读取失败忽略
+      return
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name.includes('private-var-folders-') && entry.name.endsWith('-T')) continue
+        if (existsSync(join(full, '.codebuddy-ide-4-conversion.json'))) {
+          out.add(entry.name)
+        }
+        await visit(full, left - 1)
+        continue
+      }
+      if (!entry.name.endsWith('.jsonl')) continue
+      try {
+        const stat = await fsp.stat(full)
+        if (stat.size > 0) out.add(basename(entry.name, '.jsonl'))
+      } catch {
+        // 忽略单个文件失败
+      }
     }
   }
-  return max
-}
-
-/** CodeBuddy CN 扩展日志的最新写入时间，作为"是否有交互"的信号 */
-async function latestLogMtime(): Promise<number | null> {
-  const base = join(appSupportDir(), 'CodeBuddy CN', 'logs')
-  let entries: string[]
-  try {
-    entries = await fsp.readdir(base)
-  } catch {
-    return null
-  }
-  // 会话目录名是时间戳前缀，字典序即时间序；只看最新两个，控制扫描成本
-  const recent = entries.filter((name) => /^\d{8}T\d{6}$/.test(name)).sort().slice(-2)
-  let max = 0
-  for (const dir of recent) {
-    max = Math.max(max, await walkMaxMtime(join(base, dir), 4))
-  }
-  return max > 0 ? max : null
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
-function num(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
-}
-
-function str(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined
-}
-
-function msTimestamp(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return value < 1_000_000_000_000 ? value * 1000 : value
-  }
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value)
-    return Number.isFinite(parsed) ? parsed : null
-  }
-  return null
+  await visit(root, depth)
 }

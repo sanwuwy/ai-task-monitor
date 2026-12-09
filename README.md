@@ -62,7 +62,7 @@ npm run smoke          # 无界面自检：打印适配器状态、汇总与桥�
 | Codex | `~/.codex/sessions/{Y}/{M}/{D}/rollout-*.jsonl` | JSONL 增量 tail，读 `token_count.info.last_token_usage`；`task_started` / `task_complete` 定本轮边界；模型取自 `model`（`model_provider` 不算） | 完整：输入 / 输出 / 缓存读 / 缓存写 / 推理 |
 | Claude Code | `~/.claude/projects/<slug>/<uuid>.jsonl` | JSONL 增量 tail，逐行累加 `message.usage`；`type=user` 定本轮起点、`summary` 行取会话名 | 完整：输入 / 输出 / `cache_read` / `cache_creation` |
 | WorkBuddy | `~/.workbuddy/projects/**/*.jsonl`（`providerData.rawUsage`） | JSONL 增量 tail；`ai-title` 取任务名、user/assistant 消息划轮次、`keepSession` 一次对话一个任务；子代理按路径归属父会话 | 完整：输入 / 输出 / 缓存读 / 缓存写 / 推理 |
-| CodeBuddy | IDE：`CodeBuddyExtension/Data/**/history/<ws>/<convId>/index.json`（用量）+ `history/<ws>/index.json` 的 `selectedModelId` 与 message-queue（模型）；CLI：`~/.codebuddy/projects/*.jsonl` | 索引轮询（mtime + 最大时间戳游标 + 跨副本指纹去重）与 JSONL tail 并行；模型取 `selectedModelId`（常驻，覆盖 38/170 会话）与 `items[].modelId`（实时），启动时按会话补齐；每条请求即一轮、一次对话一个任务；状态走 `edit-sessions` | IDE 为请求级真实用量；模型缺失时显示「模型未知」，补齐模型后自动重算费用 |
+| CodeBuddy | 5.0 桌面端：`~/.codebuddy/projects/**/*.jsonl` + `~/.codebuddy/codebuddy.db`；IDE 插件（4.x 兼容）：`CodeBuddyExtension/Data/**/history/.../index.json` | 5.0 采集 `message` + `function_call` + `reasoning` 全步骤 `rawUsage`（按 `messageId` 去重、`prompt_cache_miss_tokens` 归并输入），`ai-title` + `codebuddy.db` 取权威标题，`acp-terminal-state`/`turn-metrics` 定轮次与实时状态；已有 5.0 JSONL 的会话在旧通道互斥跳过 | 完整：步级/请求级真实用量；无 4.x 转换双计 |
 | Antigravity | `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` + `conversation_summaries.db` | JSONL 增量 tail + 只读 SQLite 元数据（标题 / 工作区 / `CASCADE_RUN_STATUS_*`） | 原生每步 `PLANNER_RESPONSE` 用量（输入 / 输出 / 缓存读）与 `USER_INPUT` 轮次边界 |
 | DeepSeek Harness | `~/.dsh/sessions/<项目>/<会话>/session.v4.jsonl.zstd` | zstd 多帧解压（`fzstd`）+ 按 `seq` 增量去重；`turn/start|end` 定轮次、`session/title` 取任务名、`request/header.config.model` 取模型 | 完整：输入 / 输出 / 缓存读 / 缓存写 |
 
@@ -285,7 +285,7 @@ adapters（6 个采集器）
 8. **心跳与元信息都不建任务**：`<pid>.json` 只是进程存活信号（WorkBuddy 的 prewarm 池会一次生成多个），
    只有标题、没有 token 的元信息同理；两者都只更新已有任务。缺模型时显示「模型未知」，
    不会把 `openai` 这类 provider 名当成模型。
-9. **CodeBuddy 纯聊天任务无法判定运行中**：桌面端没有 hook，会话级信号只有 `edit-sessions/<conversationId>.json` 的 `updatedAt`，它仅在产生文件编辑时刷新；只问答不改文件的任务拿不到运行态。
+9. **CodeBuddy 5.0 与 4.x 插件兼容**：CodeBuddy CN 5.0.0（`cbc`/ACP）的完整步级用量与运行态来自 `~/.codebuddy/projects/*.jsonl`（`acp-terminal-state` / IO 实时收口）；JetBrains / VSCode 旧插件仍兼容 `CodeBuddyExtension/Data`，且对已迁入 5.0 JSONL 的会话自动跳过避免双倍计费。
 10. **Codex 的「开始」来自 rollout 而非 hook**：官方 `notify` 只提供回合结束（且常被其它工具占用），本轮起点取自 `task_started` 事件；装挂钩后结束信号更精确。
 11. **Antigravity 的实时运行态依赖元数据轮询与日志 IO**：`conversation_summaries.db` 的 `CASCADE_RUN_STATUS_RUNNING` 按 `desktopPollMs` 刷新，日志写入期间配合 30s `io` 信号维持活跃。
 

@@ -8,13 +8,19 @@ import { listCbIdeConversations, readCbIdeRequests } from '../collectors/codebud
 import { parseDshSession } from '../collectors/dsh-session-reader'
 import { withReadonlyDb } from '../collectors/sqlite-reader'
 import { extractAntigravitySpans, extractConversationId } from '../adapters/antigravity/parser'
+import {
+  extractCodeBuddyJsonlSpans,
+  extractCodeBuddySessionId,
+  isIgnoredCodeBuddyJsonl
+} from '../adapters/codebuddy/parser'
 
 /**
  * 轮次重建：从源数据还原「用户输入 → AI 完成」的边界。
  *
  * 之前只按任务的 turn_started_at 补了一条，历史会话永远显示 1 轮。
  * 这里改回读源日志：
- *   CodeBuddy IDE 每条请求 = 一轮
+ *   CodeBuddy 5.0 JSONL: message(user) 开始，acp-terminal-state / turn-metrics 结束
+ *   CodeBuddy IDE (4.x): 每条请求 = 一轮
  *   WorkBuddy    user 消息开始，下一条 user 之前结束
  *   DeepSeek     turn/start / turn/end
  *   Codex        task_started / task_complete
@@ -24,7 +30,7 @@ import { extractAntigravitySpans, extractConversationId } from '../adapters/anti
  * 读不到的会话回落到任务上保存的本轮边界，保证每个任务至少有一轮。
  */
 
-export const TURNS_VERSION = 44
+export const TURNS_VERSION = 45
 
 interface Span {
   tool: string
@@ -126,7 +132,35 @@ function fromStarts(starts: number[], fallbackEnd: number | null, tool: string, 
   }))
 }
 
-async function codebuddyIdeSpans(): Promise<Span[]> {
+async function codebuddyJsonlSpans(): Promise<{ spans: Span[]; covered: Set<string> }> {
+  const root = join(homePath('.codebuddy'), 'projects')
+  const files = (await walkFiles(root, 3)).filter((file) => file.endsWith('.jsonl'))
+  const spans: Span[] = []
+  const covered = new Set<string>()
+
+  for (const file of files) {
+    const rel = file.slice(root.length)
+    if (isIgnoredCodeBuddyJsonl(rel)) continue
+    let stat
+    try {
+      stat = await fsp.stat(file)
+    } catch {
+      continue
+    }
+    if (stat.size === 0) continue
+
+    const lines = await readJsonl(file)
+    if (lines.length === 0) continue
+    const firstSid = lines.find((l) => typeof l.sessionId === 'string' && l.sessionId)?.sessionId
+    const sessionId = extractCodeBuddySessionId(rel, typeof firstSid === 'string' ? firstSid : undefined)
+    covered.add(sessionId)
+    spans.push(...extractCodeBuddyJsonlSpans(lines, sessionId))
+  }
+
+  return { spans, covered }
+}
+
+async function codebuddyIdeSpans(excludeIds: Set<string>): Promise<Span[]> {
   const root = join(appSupportDir(), 'CodeBuddyExtension', 'Data')
   const conversations = await listCbIdeConversations(root)
   const spans: Span[] = []
@@ -134,6 +168,7 @@ async function codebuddyIdeSpans(): Promise<Span[]> {
   // 与 CodeBuddy 自身的显示对齐：一轮 = 一次完成的请求。
   // 被用户意外中断的那些提问不会生成 request，CodeBuddy 里也不显示，这里同样不计。
   for (const conversation of conversations) {
+    if (excludeIds.has(conversation.conversationId)) continue
     let raw: string
     try {
       raw = await fsp.readFile(conversation.filePath, 'utf8')
@@ -450,15 +485,25 @@ export async function rebuildTaskTurns(db: Database.Database): Promise<{ spans: 
   }
 
   const spans: Span[] = []
+  const cbCovered = new Set<string>()
+  try {
+    const cbJsonl = await codebuddyJsonlSpans()
+    spans.push(...cbJsonl.spans)
+    for (const id of cbJsonl.covered) cbCovered.add(id)
+    console.log(`[turns] codebuddy-jsonl: ${cbJsonl.spans.length} spans`)
+  } catch (error) {
+    console.error('[turns] codebuddy-jsonl failed:', error)
+  }
+
   const collectors: Array<() => Promise<Span[]>> = [
-    () => codebuddyIdeSpans(),
+    () => codebuddyIdeSpans(cbCovered),
     () => dshSpans(),
     () => workbuddySpans(idsByTool.get('workbuddy') ?? new Set()),
     () => codexSpans(idsByTool.get('codex') ?? new Set()),
     () => claudeSpans(idsByTool.get('claude-code') ?? new Set()),
     () => antigravitySpans(idsByTool.get('antigravity') ?? new Set())
   ]
-  const names = ['codebuddy', 'deepseek-harness', 'workbuddy', 'codex', 'claude-code', 'antigravity']
+  const names = ['codebuddy-ide', 'deepseek-harness', 'workbuddy', 'codex', 'claude-code', 'antigravity']
   for (let index = 0; index < collectors.length; index += 1) {
     try {
       const value = await collectors[index]()

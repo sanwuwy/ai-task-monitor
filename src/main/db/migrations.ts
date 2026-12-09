@@ -236,6 +236,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_unique ON task_turns(task_id, starte
     up: (db) => {
       db.exec(`DELETE FROM adapter_state WHERE id = 'yuanbao';`)
     }
+  },
+  {
+    /** v13：升级 CodeBuddy 5.0 适配器，清理历史漏计/双计的派生记录并重置游标按新规则重扫 */
+    version: 13,
+    name: 'resync-codebuddy-v5',
+    up: (db) => {
+      db.exec(`
+DELETE FROM task_turns WHERE task_id LIKE 'codebuddy:%';
+DELETE FROM tasks WHERE tool = 'codebuddy';
+DELETE FROM file_cursors WHERE path LIKE '%/.codebuddy/projects/%' OR path LIKE '%\\.codebuddy\\projects\\%' OR path LIKE 'cbide:%';
+`)
+    }
   }
 ]
 
