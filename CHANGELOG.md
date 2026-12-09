@@ -9,6 +9,15 @@
 
 ### 新增
 
+- **接入 Antigravity 适配器**：新增 `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`
+  增量采集与 `conversation_summaries.db` 只读元数据联动，并移除 Cursor 与元宝适配器
+- **CodeBuddy 5.0 桌面端 ACP/JSONL 适配**：采集 `message` / `function_call` / `reasoning` 全步骤 `rawUsage`、
+  `ai-title` + `codebuddy.db` 权威标题、`acp-terminal-state` / `turn-metrics` 定轮次与实时状态；已有 5.0 JSONL 的会话在旧 IDE 插件通道互斥跳过
+- **WorkBuddy 5.12.x ACP/JSONL 适配升级**：解析 `acp-terminal-state` 与全步骤 `rawUsage`，接入只读 `workbuddy.db`
+  （`sessions` 权威标题与 `automation_runtime_state` 定时任务运行态），迁移 v15 重扫近 30 天会话补全用量与标题
+- **价目表补齐与老库升级**：新增 Google Gemini 4 全系、MiniMax（M4 / M3.1-Flash / Space-Bunny / M2.7 / M2.5）、
+  智谱 GLM-5.4 / 5.0-Turbo / 4.6V、Moonshot Kimi-K3 / K3.1-Pro、小米 MiMo-V2.6-Pro、阶跃星辰 Step-5，
+  以及 WorkBuddy `hy4flash*` / `hy4flash-free*` / `hy4free*` 变体；`syncMissingPricingSeed` 支持将老库 `pending` 行自动升级为最新 `verified` 报价
 - **任务状态改由运行时信号驱动**：新增 `state-inbox` 状态通道，hook / 桥接 / 文件写入 / 心跳 / 进程存在
   统一进入 `inbox.jsonl`，状态经 `applyState()` 落库；任务带上 `state_source` 标记来源
 - **状态挂钩安装**：适配器页可一键为 Claude Code（`settings.json` hooks）与 Codex（`config.toml` notify，
@@ -50,10 +59,12 @@
 - 任务列表与概览卡片的副标题改为两段式：模型名优先展示（最多占行宽 3/4），
   项目名可收缩并在结尾省略；分隔符 `·` 左右各留 4px
 - 任务详情新增「模型」指标，「当前费用」下移到网格末尾
-- `-ioa` 后缀的模型按前缀计价（如 `glm-5.3-ioa` 按 `glm-5.3`）
+- `-ioa` 后缀与 `custom-local:` 路由前缀的模型按归一后的模型名计价（如 `glm-5.3-ioa` → `glm-5.3`、`custom-local:deepseek-v4-flash` → `deepseek-v4-flash`）
 
 ### 修复
 
+- **CodeBuddy IDE 插件通道状态与标题修复**：修复运行中状态持续上报与标题延迟同步，以及已结束插件任务长期显示「静默」的问题
+- **禁止纯元信息同步污染历史任务**：`state_source = 'none'` 的纯元信息同步不再推进 `last_event_at` 或复活已结束任务（迁移 v14）
 - CodeBuddy 对话已结束仍显示「运行中」：不再以扩展日志写入判定活跃，改用会话级 `edit-sessions` 的 `updatedAt`
 - Codex 长回合中无 `token_count` 被误判「静默」：文件仍在追加即视为工作中（`io` 来源）
 - 概览指标与任务页「运行中」口径不一致

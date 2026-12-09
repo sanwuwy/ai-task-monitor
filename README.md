@@ -47,7 +47,7 @@ npm run dist:win       # 生成 nsis 安装包
 
 ```bash
 npm run typecheck      # 主进程 + 渲染进程两套 tsconfig
-npm test               # 37 个纯函数/状态机单测
+npm test               # 7 个测试文件 / 73 条单测
 npm run smoke          # 无界面自检：打印适配器状态、汇总与桥接信息后退出
 ```
 
@@ -201,19 +201,26 @@ TaskMachine.applyState()  →  状态 + state_source 落库
 - **已核实 `verified`** —— 单价取自厂商官方定价页，行内可直接跳转来源：
   - Anthropic `claude-*`：<https://platform.claude.com/docs/en/about-claude/pricing>
   - OpenAI `gpt-6*` / `gpt-5*` / `gpt-5.3-codex`：<https://platform.openai.com/docs/pricing>
+  - Google `gemini-4-*`：<https://ai.google.dev/gemini-api/docs/pricing>
   - DeepSeek `deepseek-*`：<https://api-docs.deepseek.com/quick_start/pricing>
-  - 腾讯混元 `hy3/hy4*`：<https://cloud.tencent.com/document/api/266/130055>
-  - 智谱 `glm-*`：<https://docs.bigmodel.cn/cn/guide/start/pricing>
+  - 腾讯混元 `hy3/hy4*`（含 `hy4flash*`）：<https://cloud.tencent.com/document/api/266/130055>
+  - 智谱 `glm-*`（含 `glm-5.4` / `5.0-turbo` / `4.6v`）：<https://docs.bigmodel.cn/cn/guide/start/pricing>
+  - MiniMax `minimax-*` / `space-bunny*`：<https://platform.minimax.io/docs/pricing/pay-as-you-go>
+  - Moonshot `kimi-k3*`：<https://platform.moonshot.ai/docs/pricing/chat>
+  - 小米 `mimo-v2.6-pro*`：<https://platform.xiaomimimo.com/#/docs/pricing>
+  - 阶跃星辰 `step-5*`：<https://platform.stepfun.com/docs/pricing/details>
 - **待确认 `pending`** —— 官方价目表未列出，单价强制为 0，任务费用显示 `—`：
-  - `codex-auto-review`：Codex 内部审查线程，无公开单价（也不应建成任务）
-  - `hy4-free*`：WorkBuddy 免费档位，官方无单价
+  - `codex-auto-review*`：Codex 内部审查线程，无公开单价（也不应建成任务）
+  - `hy4-free*` / `hy4flash-free*` / `hy4free*`：WorkBuddy 免费档位，官方无单价
+  - `kimi-k2.8-preview*`：订阅/预览档位，官方公开按量价目表未单独列价
+  - `fast-model*` / `balanced-model*` / `deep-model*`：WorkBuddy 内置智能路由档位，非单一固定底模
   - `*` 兜底行：未匹配任何已核实模型
 
 **报价币种**：`currency` 字段记录厂商发布价的原币种（国外 USD、国内 CNY），计价时统一折算成
 USD 存储，界面再按设置的展示币种换算。**分时计价**：DeepSeek 的 `peak` 字段记录高峰价，
 高峰时段为 UTC 01-04、06-10（周一至周五），事件按各自发生时刻取价。
 
-**模型名归一**：`-ioa` 后缀属于内部转换标记，按前缀计价（`glm-5.3-ioa` → `glm-5.3`）。
+**模型名归一**：剥离 `custom-local:` 路由前缀与 `-ioa` 内部转换后缀后按前缀计价（如 `custom-local:deepseek-v4-flash` → `deepseek-v4-flash`，`glm-5.3-ioa` → `glm-5.3`）。
 
 要启用某个待确认模型，只需在设置页填入单价并把状态切为「已核实」，任务费用会立即按新口径重算。
 
@@ -229,7 +236,7 @@ USD 存储，界面再按设置的展示币种换算。**分时计价**：DeepSe
 | 界面快照推送 | 2 s（空闲 10 s） | 主进程 → 渲染进程 |
 | 菜单栏刷新 | 5 s | 文案变化才重建菜单 |
 | 界面计时器 | 1 s | 纯本地，不产生 IPC |
-| 空闲判定窗口 | 90 s | 超时无事件转「空闲」，30 分钟后转「已结束」 |
+| 静默判定窗口 | 90 s | 超时无事件转「静默」，30 分钟后转「已结束」 |
 | 告警：费用 | 1 USD 提醒 / 5 USD 警示 | 卡片描边转琥珀 / 红色 |
 | 告警：时长 | 30 分钟 / 2 小时 | |
 | 告警：缓存命中 | < 30%（样本 ≥1000 token） | |
