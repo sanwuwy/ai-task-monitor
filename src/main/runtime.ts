@@ -45,7 +45,7 @@ import { buildSnapshot } from './core/snapshot'
 import { evaluateTask } from './core/alerts'
 import type { CursorStore } from './collectors/jsonl-tailer'
 
-const EVENTS_COST_VERSION = 21
+const EVENTS_COST_VERSION = 22
 
 export interface RuntimeHooks {
   onSnapshot: (snapshot: SnapshotPayload) => void

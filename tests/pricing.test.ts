@@ -128,4 +128,28 @@ describe('PRICING_SEED 新增模型与前缀归一', () => {
     expect(matched.pending).toBe(false)
     expect(matched.row?.id).toBe('deepseek-v4-flash-legacy')
   })
+
+  it('命中 WorkBuddy 补齐的 MiniMax / GLM / Kimi / MiMo / Hy4 变体', () => {
+    const m4 = matchPrice('minimax-m4', PRICING_SEED)
+    expect(m4.pending).toBe(false)
+    expect(m4.row?.id).toBe('minimax-m4')
+    expect(
+      computeCost(
+        { inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 0, reasoningTokens: 0 },
+        m4.row
+      )
+    ).toBeCloseTo(0.8 + 3.1 + 0.05, 6)
+
+    expect(matchPrice('minimax-m3.1-flash', PRICING_SEED).pending).toBe(false)
+    expect(matchPrice('space-bunny', PRICING_SEED).row?.id).toBe('minimax-space-bunny')
+    expect(matchPrice('glm-5.4', PRICING_SEED).row?.id).toBe('zhipu-glm-5.4')
+    expect(matchPrice('kimi-k3-1', PRICING_SEED).row?.id).toBe('moonshot-kimi-k3-1')
+    expect(matchPrice('kimi-k3.1-pro', PRICING_SEED).row?.id).toBe('moonshot-kimi-k3.1-pro')
+    expect(matchPrice('mimo-v2.6-pro', PRICING_SEED).row?.id).toBe('xiaomi-mimo-v2.6-pro')
+
+    // WorkBuddy 无连字符混元变体：flash 与 free 不应误按 hy4 标准价计费
+    expect(matchPrice('hy4flash', PRICING_SEED).row?.id).toBe('tencent-hy4flash')
+    expect(matchPrice('hy4flash-free', PRICING_SEED).pending).toBe(true)
+    expect(matchPrice('hy4free', PRICING_SEED).pending).toBe(true)
+  })
 })

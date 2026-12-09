@@ -48,6 +48,8 @@ const TENCENT_SRC = 'https://cloud.tencent.com/document/api/266/130055'
 const GOOGLE_SRC = 'https://ai.google.dev/gemini-api/docs/pricing'
 const MOONSHOT_SRC = 'https://platform.moonshot.ai/docs/pricing/chat'
 const STEPFUN_SRC = 'https://platform.stepfun.com/docs/pricing/details'
+const MINIMAX_SRC = 'https://platform.minimax.io/docs/pricing/pay-as-you-go'
+const XIAOMI_SRC = 'https://platform.xiaomimimo.com/#/docs/pricing'
 
 /**
  * 价目表种子（单位：美元 / 百万 token，Standard 档）。
@@ -181,17 +183,21 @@ export const PRICING_SEED: PricingRow[] = [
   },
 
   // ── 智谱 GLM（官方人民币价 ÷ 7.1）──────────────────────────
+  { id: 'zhipu-glm-5.4', provider: 'Zhipu', match: 'glm-5.4*', inputPerM: 8, outputPerM: 28, cacheReadPerM: 2, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: ZHIPU_SRC, note: '官方 ¥8/¥28（命中 ¥2）/百万（人民币报价，入库按 7.1 折美元）' },
   { id: 'zhipu-glm-5.3', provider: 'Zhipu', match: 'glm-5.3', inputPerM: 8, outputPerM: 28, cacheReadPerM: 2, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: ZHIPU_SRC, note: '官方 ¥8/¥28（命中 ¥2）/百万（人民币报价，入库按 7.1 折美元）' },
   { id: 'zhipu-glm-5.3-flash', provider: 'Zhipu', match: 'glm-5.3-flash*', inputPerM: 0.8, outputPerM: 2.8, cacheReadPerM: 0.23, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: ZHIPU_SRC, note: '官方 ¥0.8/¥2.8（命中 ¥0.23）/百万（人民币报价，入库按 7.1 折美元）' },
   { id: 'zhipu-glm-5.3-flashx', provider: 'Zhipu', match: 'glm-5.3-flashx*', inputPerM: 2, outputPerM: 7, cacheReadPerM: 0.57, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: ZHIPU_SRC, note: '官方 ¥2/¥7（命中 ¥0.57）/百万（人民币报价，入库按 7.1 折美元）' },
   { id: 'zhipu-glm-5.2', provider: 'Zhipu', match: 'glm-5.2*', inputPerM: 8, outputPerM: 28, cacheReadPerM: 2, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: ZHIPU_SRC, note: '官方 ¥8/¥28（命中 ¥2）/百万（人民币报价，入库按 7.1 折美元）' },
   { id: 'zhipu-glm-5.1', provider: 'Zhipu', match: 'glm-5.1*', inputPerM: 6, outputPerM: 24, cacheReadPerM: 1.3, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: ZHIPU_SRC, note: '≤32K 档；≥32K 为 ¥8/¥28，按 7.1 折算' },
+  { id: 'zhipu-glm-5.0-turbo', provider: 'Zhipu', match: 'glm-5.0-turbo*', inputPerM: 5, outputPerM: 22, cacheReadPerM: 1.2, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: ZHIPU_SRC, note: '≤32K 档；≥32K 为 ¥7/¥26（命中 ¥1.8），按 7.1 折算' },
   { id: 'zhipu-glm-5', provider: 'Zhipu', match: 'glm-5*', inputPerM: 4, outputPerM: 18, cacheReadPerM: 1, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: ZHIPU_SRC, note: '≤32K 档；≥32K 为 ¥6/¥22，按 7.1 折算' },
+  { id: 'zhipu-glm-4.6v', provider: 'Zhipu', match: 'glm-4.6v*', inputPerM: 1, outputPerM: 3, cacheReadPerM: 0.2, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: ZHIPU_SRC, note: '≤32K 档；32K-128K 为 ¥2/¥6（命中 ¥0.4），按 7.1 折算' },
 
   // ── 腾讯混元（TokenHub 模型价格页，人民币折算）──────────────
   { id: 'tencent-hy4', provider: 'Tencent', match: 'hy4*', inputPerM: 6, outputPerM: 18, cacheReadPerM: 0.3, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: TENCENT_SRC, note: '官方 ¥6/¥18（命中 ¥0.3）/百万（人民币报价，入库按 7.1 折美元）' },
   { id: 'tencent-hy4-preview', provider: 'Tencent', match: 'hy4-preview*', inputPerM: 6, outputPerM: 18, cacheReadPerM: 0.3, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: TENCENT_SRC, note: '与 Hy4 同价：¥6/¥18（命中 ¥0.3）/百万' },
   { id: 'tencent-hy4-flash', provider: 'Tencent', match: 'hy4-flash*', inputPerM: 0.5, outputPerM: 2, cacheReadPerM: 0.02, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: TENCENT_SRC, note: 'Hy4 flash：¥0.5/¥2（命中 ¥0.02）/百万' },
+  { id: 'tencent-hy4flash', provider: 'Tencent', match: 'hy4flash*', inputPerM: 0.5, outputPerM: 2, cacheReadPerM: 0.02, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: TENCENT_SRC, note: 'WorkBuddy hy4flash 档位：¥0.5/¥2（命中 ¥0.02）/百万' },
   { id: 'tencent-hy3', provider: 'Tencent', match: 'hy3*', inputPerM: 1, outputPerM: 4, cacheReadPerM: 0.25, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: TENCENT_SRC, note: 'Hy3：¥1/¥4（命中 ¥0.25）/百万' },
 
   // ── Google Gemini 4（官方 Gemini API Pricing 页）──────────────
@@ -199,17 +205,34 @@ export const PRICING_SEED: PricingRow[] = [
   { id: 'google-gemini-4-neon', provider: 'Google', match: 'gemini-4-neon*', inputPerM: 3, outputPerM: 15, cacheReadPerM: 0.15, cacheWritePerM: 0, status: 'verified', source: GOOGLE_SRC, note: '隐式缓存读 95% 折扣' },
   { id: 'google-gemini-4-hydrogen', provider: 'Google', match: 'gemini-4-hydrogen*', inputPerM: 1.5, outputPerM: 7.5, cacheReadPerM: 0.075, cacheWritePerM: 0, status: 'verified', source: GOOGLE_SRC, note: '隐式缓存读 95% 折扣' },
 
+  // ── MiniMax（官方 Pricing 页）─────────────────────────────────
+  { id: 'minimax-m4', provider: 'MiniMax', match: 'minimax-m4*', inputPerM: 0.8, outputPerM: 3.1, cacheReadPerM: 0.05, cacheWritePerM: 0, status: 'verified', source: MINIMAX_SRC, note: '官方 $0.80/$3.10（缓存读 $0.05）/百万' },
+  { id: 'minimax-m3.1-flash', provider: 'MiniMax', match: 'minimax-m3.1-flash*', inputPerM: 0.15, outputPerM: 0.6, cacheReadPerM: 0.015, cacheWritePerM: 0, status: 'verified', source: MINIMAX_SRC, note: '官方 $0.15/$0.60（缓存读 $0.015）/百万' },
+  { id: 'minimax-space-bunny', provider: 'MiniMax', match: 'space-bunny*', inputPerM: 0.15, outputPerM: 0.6, cacheReadPerM: 0.015, cacheWritePerM: 0, status: 'verified', source: MINIMAX_SRC, note: 'MiniMax-M3.1-Flash 早期匿名测试代号（与 M3.1-Flash 同价）' },
+  { id: 'minimax-m2.7', provider: 'MiniMax', match: 'minimax-m2.7*', inputPerM: 0.3, outputPerM: 1.2, cacheReadPerM: 0.06, cacheWritePerM: 0, status: 'verified', source: MINIMAX_SRC, note: '已下线历史模型，按官方历史标准价 $0.30/$1.20（缓存读 $0.06）计' },
+  { id: 'minimax-m2.5', provider: 'MiniMax', match: 'minimax-m2.5*', inputPerM: 0.3, outputPerM: 1.2, cacheReadPerM: 0.03, cacheWritePerM: 0, status: 'verified', source: MINIMAX_SRC, note: '已下线历史模型，按官方历史标准价 $0.30/$1.20（缓存读 $0.03）计' },
+
   // ── Moonshot Kimi（官方 Pricing 页）───────────────────────────
   { id: 'moonshot-kimi-k3.1-pro', provider: 'Moonshot', match: 'kimi-k3.1-pro*', inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.2, cacheWritePerM: 2, status: 'verified', source: MOONSHOT_SRC, note: '5m 缓存写入价 $2（1h 为 $4）；高速版价格翻倍' },
+  { id: 'moonshot-kimi-k3-1', provider: 'Moonshot', match: 'kimi-k3-1*', inputPerM: 3, outputPerM: 15, cacheReadPerM: 0.3, cacheWritePerM: 0, status: 'verified', source: MOONSHOT_SRC, note: 'WorkBuddy Kimi-K3 模型 ID（官方标准价 $3/$15，缓存读 $0.3）' },
+  { id: 'moonshot-kimi-k3', provider: 'Moonshot', match: 'kimi-k3*', inputPerM: 3, outputPerM: 15, cacheReadPerM: 0.3, cacheWritePerM: 0, status: 'verified', source: MOONSHOT_SRC, note: 'Kimi-K3 标准价 $3/$15（缓存读 $0.3）' },
+
+  // ── 小米 Xiaomi MiMo（官方开放平台）───────────────────────────
+  { id: 'xiaomi-mimo-v2.6-pro', provider: 'Xiaomi', match: 'mimo-v2.6-pro*', inputPerM: 0.435, outputPerM: 0.87, cacheReadPerM: 0.0036, cacheWritePerM: 0, status: 'verified', source: XIAOMI_SRC, note: '官方标准价 $0.435/$0.87（缓存读 $0.0036）/百万' },
 
   // ── 阶跃星辰 StepFun（官方人民币价 ÷ 7.1）────────────────────
   { id: 'stepfun-step-5', provider: 'StepFun', match: 'step-5*', inputPerM: 7, outputPerM: 20, cacheReadPerM: 0.7, cacheWritePerM: 0, currency: 'CNY', status: 'verified', source: STEPFUN_SRC, note: '官方 ¥7/¥20（命中 ¥0.7）/百万（人民币报价，入库按 7.1 折美元）' },
 
   // ── 待确认：官方价目表未列，禁止推算 ────────────────────────
   { id: 'tencent-hy-free', provider: 'Tencent', match: 'hy4-free*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: 'WorkBuddy 免费档位（-free），官方无单价' },
+  { id: 'tencent-hy4free', provider: 'Tencent', match: 'hy4free*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: 'WorkBuddy 免费档位（hy4free），官方无单价' },
   { id: 'tencent-hy4-flash-free', provider: 'Tencent', match: 'hy4-flash-free*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: 'WorkBuddy 免费档位（-free），官方无单价' },
+  { id: 'tencent-hy4flash-free', provider: 'Tencent', match: 'hy4flash-free*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: 'WorkBuddy 免费档位（hy4flash-free），官方无单价' },
   { id: 'tencent-hy-generic', provider: 'Tencent', match: 'hy*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: '未识别的混元别名，需补录' },
-  { id: 'minimax-m4', provider: 'MiniMax', match: 'minimax-m4*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: '官方 API 尚未公布 M4 单价，待确认后补录' },
+  { id: 'moonshot-kimi-k2.8-preview', provider: 'Moonshot', match: 'kimi-k2.8-preview*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: '订阅/预览档位，官方公开按量价目表未单独列价' },
+  { id: 'workbuddy-fast-model', provider: 'WorkBuddy', match: 'fast-model*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: 'WorkBuddy 内置「快速」路由档位，非单一固定底模' },
+  { id: 'workbuddy-balanced-model', provider: 'WorkBuddy', match: 'balanced-model*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: 'WorkBuddy 内置「均衡」路由档位，非单一固定底模' },
+  { id: 'workbuddy-deep-model', provider: 'WorkBuddy', match: 'deep-model*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: 'WorkBuddy 内置「极致」路由档位，非单一固定底模' },
   { id: 'openai-codex-subscription', provider: 'OpenAI', match: 'codex-auto-review*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: 'Codex 内部自动审查线程，不计费也不应建成任务' },
   { id: 'fallback', provider: '未知', match: '*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: '未匹配任何已核实模型' }
 ]
