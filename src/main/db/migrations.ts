@@ -265,6 +265,24 @@ UPDATE tasks
    AND last_event_at > (SELECT MAX(e.ts) FROM usage_events e WHERE e.task_id = tasks.id) + 60000;
 `)
     }
+  },
+  {
+    /** v15：升级 WorkBuddy 5.12.x 适配，重扫近 30 天会话补全最终回复用量与权威标题（保留更早历史） */
+    version: 15,
+    name: 'resync-workbuddy-recent-v5',
+    up: (db) => {
+      db.exec(`
+DELETE FROM task_turns
+ WHERE task_id IN (
+   SELECT id FROM tasks WHERE tool = 'workbuddy' AND last_event_at >= (strftime('%s', 'now') - 30 * 86400) * 1000
+ );
+DELETE FROM tasks
+ WHERE tool = 'workbuddy' AND last_event_at >= (strftime('%s', 'now') - 30 * 86400) * 1000;
+DELETE FROM file_cursors
+ WHERE (path LIKE '%/.workbuddy/projects/%' OR path LIKE '%\\.workbuddy\\projects\\%')
+   AND (mtime IS NULL OR mtime >= (strftime('%s', 'now') - 30 * 86400) * 1000);
+`)
+    }
   }
 ]
 

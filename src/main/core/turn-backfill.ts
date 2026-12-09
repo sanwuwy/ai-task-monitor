@@ -13,6 +13,7 @@ import {
   extractCodeBuddySessionId,
   isIgnoredCodeBuddyJsonl
 } from '../adapters/codebuddy/parser'
+import { extractWorkBuddySpans } from '../adapters/workbuddy/parser'
 
 /**
  * 轮次重建：从源数据还原「用户输入 → AI 完成」的边界。
@@ -30,7 +31,7 @@ import {
  * 读不到的会话回落到任务上保存的本轮边界，保证每个任务至少有一轮。
  */
 
-export const TURNS_VERSION = 45
+export const TURNS_VERSION = 46
 
 interface Span {
   tool: string
@@ -227,48 +228,16 @@ async function workbuddySpans(sessionIds: Set<string>): Promise<Span[]> {
   const files = await walkFiles(root, 4)
   const spans: Span[] = []
   let matched = 0
-  let users = 0
   for (const file of files) {
     if (!file.endsWith('.jsonl')) continue
+    if (file.includes('/subagents/') || file.includes('\\subagents\\')) continue
     const stem = basename(file, '.jsonl')
     if (!sessionIds.has(stem)) continue
     matched += 1
     const lines = await readJsonl(file)
-    const starts: number[] = []
-    const activity: number[] = []
-    let last = 0
-    for (const line of lines) {
-      if (str(line.type) !== 'message') continue
-      const ts = tsOf(line.timestamp)
-      if (!ts) continue
-      last = Math.max(last, ts)
-      activity.push(ts)
-      if (str(line.role) === 'user') {
-        starts.push(ts)
-        users += 1
-      }
-    }
-
-    // 结束时间取「本轮窗口内最后一条消息」：同一会话可能隔天再聊，
-    // 直接用下一条用户输入的起点会把上一轮算成好几天。
-    const merged = fromStarts(starts, last || null, 'workbuddy', stem)
-    for (let index = 0; index < merged.length; index += 1) {
-      const span = merged[index]
-      const nextStart = merged[index + 1]?.start ?? Number.POSITIVE_INFINITY
-      // 相邻输入间隔在 1 小时内：说明这一轮一直在工作，取下一条输入作为结束
-      // （与软件显示一致）；跨天的长间隔说明中间没动，收口到本轮最后一条消息
-      if (nextStart - span.start <= 3_600_000) {
-        spans.push(span)
-        continue
-      }
-      let end = span.start
-      for (const ts of activity) {
-        if (ts >= span.start && ts < nextStart && ts > end) end = ts
-      }
-      spans.push({ ...span, end: end > span.start ? end : (span.end ?? null) })
-    }
+    spans.push(...extractWorkBuddySpans(lines, stem))
   }
-  console.log(`[turns] workbuddy files=${files.length} matched=${matched} users=${users}`)
+  console.log(`[turns] workbuddy files=${files.length} matched=${matched} spans=${spans.length}`)
   return spans
 }
 

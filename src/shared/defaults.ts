@@ -209,6 +209,7 @@ export const PRICING_SEED: PricingRow[] = [
   { id: 'tencent-hy-free', provider: 'Tencent', match: 'hy4-free*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: 'WorkBuddy 免费档位（-free），官方无单价' },
   { id: 'tencent-hy4-flash-free', provider: 'Tencent', match: 'hy4-flash-free*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: 'WorkBuddy 免费档位（-free），官方无单价' },
   { id: 'tencent-hy-generic', provider: 'Tencent', match: 'hy*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: '未识别的混元别名，需补录' },
+  { id: 'minimax-m4', provider: 'MiniMax', match: 'minimax-m4*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: '官方 API 尚未公布 M4 单价，待确认后补录' },
   { id: 'openai-codex-subscription', provider: 'OpenAI', match: 'codex-auto-review*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: 'Codex 内部自动审查线程，不计费也不应建成任务' },
   { id: 'fallback', provider: '未知', match: '*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending', note: '未匹配任何已核实模型' }
 ]
