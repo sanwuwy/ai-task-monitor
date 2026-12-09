@@ -38,6 +38,13 @@ export interface CbIdeRequest {
   usage: CbIdeUsage
 }
 
+export interface CbIdeSessionSnapshot {
+  requests: CbIdeRequest[]
+  /** 末条请求尚未进入终态（running/streaming 或尚未落盘 usage），表示仍在执行中 */
+  active: boolean
+  latestState?: string
+}
+
 /** 会话索引文件（含 requests）的位置 */
 export interface CbIdeConversation {
   filePath: string
@@ -128,26 +135,35 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-/** 读取一个会话索引中的请求级用量 */
-export async function readCbIdeRequests(file: CbIdeConversation): Promise<CbIdeRequest[]> {
-  let raw: string
-  try {
-    raw = await fsp.readFile(file.filePath, 'utf8')
-  } catch {
-    return []
-  }
+const TERMINAL_REQUEST_STATES = new Set([
+  'complete',
+  'completed',
+  'cancelled',
+  'canceled',
+  'error',
+  'failed',
+  'aborted',
+  'stopped'
+])
+
+/** 解析单个会话 index.json 的请求用量与末条请求活跃态（纯函数，供适配器与单测共用） */
+export function parseCbIdeSnapshot(
+  raw: string,
+  conversationId: string,
+  mtimeMs: number
+): CbIdeSessionSnapshot {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch {
-    return []
+    return { requests: [], active: false }
   }
-  if (!isRecord(parsed)) return []
-  const requests = Array.isArray(parsed.requests) ? parsed.requests : []
+  if (!isRecord(parsed)) return { requests: [], active: false }
+  const rawRequests = Array.isArray(parsed.requests) ? parsed.requests : []
 
   const out: CbIdeRequest[] = []
   let lastTs = 0
-  for (const item of requests) {
+  for (const item of rawRequests) {
     if (!isRecord(item)) continue
     const usage = isRecord(item.usage) ? item.usage : null
     if (!usage) continue
@@ -164,11 +180,11 @@ export async function readCbIdeRequests(file: CbIdeConversation): Promise<CbIdeR
     // 实测有约 29% 的请求没有 startedAt：不能直接丢弃，否则用量凭空少一截。
     // 按顺序沿用上一条请求的时间；整份都没有时间时退到文件 mtime。
     const parsedTs = num(item.startedAt) || num(item.timestamp)
-    const ts = parsedTs || lastTs || file.mtimeMs
+    const ts = parsedTs || lastTs || mtimeMs
 
     const requestId = typeof item.id === 'string' && item.id ? item.id : `${ts}`
     out.push({
-      conversationId: file.conversationId,
+      conversationId,
       requestId,
       ts,
       endTs: 0,
@@ -180,7 +196,36 @@ export async function readCbIdeRequests(file: CbIdeConversation): Promise<CbIdeR
   out.sort((a, b) => a.ts - b.ts)
   // 一次请求的「结束」就是下一次请求的开始
   for (let i = 0; i < out.length - 1; i += 1) out[i].endTs = out[i + 1].ts
-  return out
+
+  let active = false
+  let latestState: string | undefined
+  const tail = rawRequests.length > 0 ? rawRequests[rawRequests.length - 1] : null
+  if (isRecord(tail)) {
+    latestState = typeof tail.state === 'string' && tail.state.trim() ? tail.state.trim().toLowerCase() : undefined
+    if (latestState) {
+      active = !TERMINAL_REQUEST_STATES.has(latestState)
+    } else {
+      active = !isRecord(tail.usage)
+    }
+  }
+
+  return { requests: out, active, latestState }
+}
+
+/** 读取一个会话索引中的请求级用量与末条请求状态 */
+export async function readCbIdeSessionSnapshot(file: CbIdeConversation): Promise<CbIdeSessionSnapshot> {
+  let raw: string
+  try {
+    raw = await fsp.readFile(file.filePath, 'utf8')
+  } catch {
+    return { requests: [], active: false }
+  }
+  return parseCbIdeSnapshot(raw, file.conversationId, file.mtimeMs)
+}
+
+/** 读取一个会话索引中的请求级用量 */
+export async function readCbIdeRequests(file: CbIdeConversation): Promise<CbIdeRequest[]> {
+  return (await readCbIdeSessionSnapshot(file)).requests
 }
 
 /** 工作区索引里的会话标题（name 可能为空） */

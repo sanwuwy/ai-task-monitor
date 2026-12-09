@@ -12,7 +12,7 @@ import {
   listCbIdeWorkspaceModels,
   readCbIdeModels,
   readCbIdeProjects,
-  readCbIdeRequests,
+  readCbIdeSessionSnapshot,
   readCbIdeTitles,
   readCbIdeWorkspaceModels
 } from '../../collectors/codebuddy-ide'
@@ -62,6 +62,8 @@ export class CodeBuddyAdapter extends BaseAdapter {
   private ideModels = new Map<string, string>()
   private ideModelsAt = 0
   private readonly ideModelPushed = new Set<string>()
+  private readonly ideTitlePushed = new Map<string, string>()
+  private readonly ideRunningSessions = new Set<string>()
   private readonly ideFingerprints = new Set<string>()
   private activeSessions = new Set<string>()
   private readonly models = new Map<string, string>()
@@ -113,7 +115,7 @@ export class CodeBuddyAdapter extends BaseAdapter {
       void this.scanIde(ctx).catch((error) => this.fail(error, '读取 IDE 会话索引失败'))
     }
     scanIde()
-    this.ideTimer = setInterval(scanIde, 30_000)
+    this.ideTimer = setInterval(scanIde, Math.max(5_000, ctx.settings().desktopPollMs))
 
     this.dbTimer = setInterval(() => {
       this.refreshCodeBuddyDb(ctx, true)
@@ -303,15 +305,37 @@ export class CodeBuddyAdapter extends BaseAdapter {
         titlesByWs.set(conversation.workspaceIndex, titles)
       }
 
+      const title = titles.get(conversation.conversationId)
+      const project = this.ideProjects.get(conversation.conversationId)
       const model = this.ideModels.get(conversation.conversationId)
+
+      // 标题可能在会话创建后数秒才写入工作区 index.json，一旦出现或变更即补同步
+      if (title && this.ideTitlePushed.get(conversation.conversationId) !== title) {
+        this.ideTitlePushed.set(conversation.conversationId, title)
+        this.push({
+          tool: this.id,
+          externalSessionId: conversation.conversationId,
+          ts: conversation.mtimeMs,
+          title,
+          project,
+          model,
+          authoritativeTitle: true,
+          keepSession: true,
+          tokensSource: 'unavailable',
+          skipEventLog: true,
+          dedupeKey: `cbide:title:${conversation.conversationId}:${title}`,
+          ...emptyUsage()
+        })
+      }
+
       if (model && !this.ideModelPushed.has(`${conversation.conversationId}:${model}`)) {
         this.ideModelPushed.add(`${conversation.conversationId}:${model}`)
         this.push({
           tool: this.id,
           externalSessionId: conversation.conversationId,
           ts: conversation.mtimeMs,
-          title: titles.get(conversation.conversationId),
-          project: this.ideProjects.get(conversation.conversationId),
+          title,
+          project,
           model,
           authoritativeTitle: true,
           keepSession: true,
@@ -322,10 +346,15 @@ export class CodeBuddyAdapter extends BaseAdapter {
         })
       }
 
-      if (this.ideMtime.get(conversation.filePath) === conversation.mtimeMs) continue
+      const wasRunning = this.ideRunningSessions.has(conversation.conversationId)
+      if (this.ideMtime.get(conversation.filePath) === conversation.mtimeMs && !wasRunning) continue
       this.ideMtime.set(conversation.filePath, conversation.mtimeMs)
 
-      const requests = await readCbIdeRequests(conversation)
+      const snapshot = await readCbIdeSessionSnapshot(conversation)
+      const requests = snapshot.requests
+      const freshWindow = Math.max(ctx.settings().idleThresholdMs, 120_000)
+      const isActive = snapshot.active && Date.now() - conversation.mtimeMs < freshWindow
+
       if (requests.length === 0) {
         const fresh = Date.now() - conversation.mtimeMs < 10 * 60_000
         const key = `cbide:new:${conversation.conversationId}`
@@ -335,11 +364,12 @@ export class CodeBuddyAdapter extends BaseAdapter {
             tool: this.id,
             externalSessionId: conversation.conversationId,
             ts: conversation.mtimeMs,
-            title: titles.get(conversation.conversationId),
-            project: this.ideProjects.get(conversation.conversationId),
-            model: this.ideModels.get(conversation.conversationId),
-            authoritativeTitle: Boolean(titles.get(conversation.conversationId)),
+            title,
+            project,
+            model,
+            authoritativeTitle: Boolean(title),
             keepSession: true,
+            forceActive: isActive,
             tokensSource: 'unavailable',
             skipEventLog: true,
             allowCreate: true,
@@ -347,62 +377,87 @@ export class CodeBuddyAdapter extends BaseAdapter {
             ...emptyUsage()
           })
         }
-        continue
+      } else {
+        const last = requests[requests.length - 1]
+        if (!last.endTs || last.endTs < last.ts) last.endTs = conversation.mtimeMs
+        const cursorKey = `cbide:${conversation.filePath}`
+        const cursor = ctx.cursors.get(cursorKey)
+        const maxRequestTs = requests[requests.length - 1].ts
+        let since = cursor?.offset ?? 0
+        if (since > maxRequestTs) since = 0
+
+        for (const request of requests) {
+          if (request.ts <= since) continue
+          if (this.ideFingerprints.has(request.fingerprint)) continue
+          this.ideFingerprints.add(request.fingerprint)
+          this.push({
+            tool: this.id,
+            externalSessionId: conversation.conversationId,
+            ts: request.ts,
+            title,
+            project,
+            model,
+            authoritativeTitle: Boolean(title),
+            inputTokens: request.usage.input,
+            outputTokens: request.usage.output,
+            cacheReadTokens: request.usage.cacheRead,
+            cacheWriteTokens: request.usage.cacheWrite,
+            reasoningTokens: 0,
+            tokensSource: 'native',
+            keepSession: true,
+            turnStart: true,
+            dedupeKey: `cbide:${request.fingerprint}`
+          })
+        }
+
+        if (!isActive && last.endTs > last.ts) {
+          this.push({
+            tool: this.id,
+            externalSessionId: conversation.conversationId,
+            ts: last.endTs,
+            title,
+            project,
+            authoritativeTitle: Boolean(title),
+            tokensSource: 'unavailable',
+            skipEventLog: true,
+            turnEnd: true,
+            keepSession: true,
+            dedupeKey: `cbide:end:${conversation.conversationId}:${last.requestId}`,
+            ...emptyUsage()
+          })
+        }
+
+        if (this.ideFingerprints.size > 200_000) this.ideFingerprints.clear()
+        ctx.cursors.set(cursorKey, Math.max(requests[requests.length - 1].ts, since), null, conversation.mtimeMs)
       }
 
-      const last = requests[requests.length - 1]
-      if (!last.endTs || last.endTs < last.ts) last.endTs = conversation.mtimeMs
-      const cursorKey = `cbide:${conversation.filePath}`
-      const cursor = ctx.cursors.get(cursorKey)
-      const maxRequestTs = requests[requests.length - 1].ts
-      let since = cursor?.offset ?? 0
-      if (since > maxRequestTs) since = 0
-      const title = titles.get(conversation.conversationId)
-      const project = this.ideProjects.get(conversation.conversationId)
-
-      for (const request of requests) {
-        if (request.ts <= since) continue
-        if (this.ideFingerprints.has(request.fingerprint)) continue
-        this.ideFingerprints.add(request.fingerprint)
-        this.push({
+      if (isActive) {
+        this.ideRunningSessions.add(conversation.conversationId)
+        this.emitState({
           tool: this.id,
-          externalSessionId: conversation.conversationId,
-          ts: request.ts,
+          sessionId: conversation.conversationId,
+          phase: 'active',
+          ts: Date.now(),
+          source: 'io',
           title,
           project,
           model,
-          authoritativeTitle: Boolean(title),
-          inputTokens: request.usage.input,
-          outputTokens: request.usage.output,
-          cacheReadTokens: request.usage.cacheRead,
-          cacheWriteTokens: request.usage.cacheWrite,
-          reasoningTokens: 0,
-          tokensSource: 'native',
-          keepSession: true,
-          turnStart: true,
-          dedupeKey: `cbide:${request.fingerprint}`
+          keepSession: true
         })
-      }
-
-      if (last.endTs > last.ts) {
-        this.push({
+      } else if (wasRunning) {
+        this.ideRunningSessions.delete(conversation.conversationId)
+        this.emitState({
           tool: this.id,
-          externalSessionId: conversation.conversationId,
-          ts: last.endTs,
+          sessionId: conversation.conversationId,
+          phase: 'end',
+          ts: Math.max(conversation.mtimeMs, Date.now()),
+          source: 'io',
           title,
           project,
-          authoritativeTitle: Boolean(title),
-          tokensSource: 'unavailable',
-          skipEventLog: true,
-          turnEnd: true,
-          keepSession: true,
-          dedupeKey: `cbide:end:${conversation.conversationId}:${last.requestId}`,
-          ...emptyUsage()
+          model,
+          keepSession: true
         })
       }
-
-      if (this.ideFingerprints.size > 200_000) this.ideFingerprints.clear()
-      ctx.cursors.set(cursorKey, Math.max(requests[requests.length - 1].ts, since), null, conversation.mtimeMs)
     }
   }
 

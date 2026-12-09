@@ -5,6 +5,7 @@ import {
   isIgnoredCodeBuddyJsonl,
   parseCodeBuddyLine
 } from '../src/main/adapters/codebuddy/parser'
+import { parseCbIdeSnapshot } from '../src/main/collectors/codebuddy-ide'
 
 describe('CodeBuddy 5.0 路径过滤与解析', () => {
   it('忽略临时目录 -T 下的 prewarm 文件，保留正常项目路径', () => {
@@ -173,5 +174,69 @@ describe('CodeBuddy 5.0 路径过滤与解析', () => {
       { tool: 'codebuddy', sessionId: 'sess-1', start: base + 10_000, end: base + 20_000 },
       { tool: 'codebuddy', sessionId: 'sess-1', start: base + 30_000, end: base + 35_000 }
     ])
+  })
+})
+
+describe('CodeBuddy IDE 插件快照状态解析', () => {
+  it('未完成且无 usage 的末条请求判定为 active=true', () => {
+    const snap = parseCbIdeSnapshot(
+      JSON.stringify({
+        requests: [{ id: 'r1', type: 'craft', state: 'running' }]
+      }),
+      'conv-1',
+      1_796_803_686_000
+    )
+    expect(snap.active).toBe(true)
+    expect(snap.requests).toHaveLength(0)
+
+    const noState = parseCbIdeSnapshot(
+      JSON.stringify({
+        requests: [{ id: 'r1', type: 'craft' }]
+      }),
+      'conv-1',
+      1_796_803_686_000
+    )
+    expect(noState.active).toBe(true)
+  })
+
+  it('complete 且带 usage 的末条请求判定为 active=false 并归一化用量', () => {
+    const snap = parseCbIdeSnapshot(
+      JSON.stringify({
+        requests: [
+          {
+            id: 'r1',
+            type: 'craft',
+            state: 'complete',
+            startedAt: 1_796_803_686_057,
+            usage: {
+              inputTokens: 1554680,
+              outputTokens: 14582,
+              cacheTokens: 1468288,
+              cachedWriteTokens: 0,
+              cachedMissTokens: 86392
+            }
+          }
+        ]
+      }),
+      'conv-1',
+      1_796_803_707_534
+    )
+    expect(snap.active).toBe(false)
+    expect(snap.requests).toHaveLength(1)
+    expect(snap.requests[0].usage).toEqual({
+      input: 86392,
+      output: 14582,
+      cacheRead: 1468288,
+      cacheWrite: 0
+    })
+  })
+
+  it('cancelled / error 终态判定为 active=false', () => {
+    expect(
+      parseCbIdeSnapshot(JSON.stringify({ requests: [{ id: 'r1', state: 'cancelled' }] }), 'c', 1000).active
+    ).toBe(false)
+    expect(
+      parseCbIdeSnapshot(JSON.stringify({ requests: [{ id: 'r1', state: 'error' }] }), 'c', 1000).active
+    ).toBe(false)
   })
 })
