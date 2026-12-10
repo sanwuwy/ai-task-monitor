@@ -560,10 +560,10 @@ export class TaskMachine {
     for (const task of this.tasks.values()) {
       if (task.status === 'running') {
         runningCount += 1
-        runningCostUsd += task.costUsd
+        if (task.costKnown) runningCostUsd += task.turnCostUsd
       } else if (task.status === 'idle') {
         idleCount += 1
-        runningCostUsd += task.costUsd
+        if (task.costKnown) runningCostUsd += task.turnCostUsd
       }
       if (task.startedAt >= today) {
         todayTasks += 1

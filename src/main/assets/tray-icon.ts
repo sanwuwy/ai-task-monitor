@@ -61,38 +61,78 @@ function encodePng(size: number, painter: (x: number, y: number) => Pixel): Buff
   ])
 }
 
+const BASE_SIZE = 18
+
+// lucide Activity：M2 12h4l3-9 6 18 3-9h4（viewBox 24）
+const GLYPH: ReadonlyArray<readonly [number, number]> = [
+  [2, 12],
+  [6, 12],
+  [9, 3],
+  [15, 21],
+  [18, 12],
+  [22, 12]
+]
+
+// 与 tailwind 主题及应用图标一致：accent-cyan #22D3EE → accent-violet #7C6BFF
+const FROM: readonly [number, number, number] = [34, 211, 238]
+const TO: readonly [number, number, number] = [124, 107, 255]
+
+/** 点到线段的最短距离 */
+function distanceToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1
+  const dy = y2 - y1
+  const lenSq = dx * dx + dy * dy
+  const t = lenSq === 0 ? 0 : Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq))
+  const cx = x1 + t * dx
+  const cy = y1 + t * dy
+  return Math.hypot(px - cx, py - cy)
+}
+
+function glyphDistance(px: number, py: number, points: ReadonlyArray<readonly [number, number]>): number {
+  let min = Infinity
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const [x1, y1] = points[i]
+    const [x2, y2] = points[i + 1]
+    min = Math.min(min, distanceToSegment(px, py, x1, y1, x2, y2))
+  }
+  return min
+}
+
 /**
- * 生成托盘图标：外圈进度环 + 中心点。
- * active=true 时在右下角叠加青色活动点（非 template，保留颜色）。
+ * 渲染菜单栏托盘图标 PNG Buffer（Lucide Activity 脉冲波动折线，无底框）：
+ * - 空闲态（active=false）：纯黑 RGB + 抗锯齿 Alpha，配合 setTemplateImage(true) 自适应深/浅菜单栏；
+ * - 运行态（active=true）：沿波动折线从左到右呈现青→紫渐变（#22D3EE → #7C6BFF）。
+ */
+export function renderTrayIconPng(active: boolean, scale = 2): Buffer {
+  const size = BASE_SIZE * scale
+  const points = GLYPH.map(([vx, vy]): [number, number] => [(vx / 24) * size, (vy / 24) * size])
+  const halfStroke = ((2.4 / 24) * size) / 2
+
+  return encodePng(size, (x, y) => {
+    const px = x + 0.5
+    const py = y + 0.5
+    const dist = glyphDistance(px, py, points)
+    const cover = Math.max(0, Math.min(1, halfStroke + 0.5 - dist))
+    if (cover <= 0) return [0, 0, 0, 0]
+
+    const alpha = Math.round(255 * cover)
+    if (!active) return [0, 0, 0, alpha]
+
+    const vx = (px / size) * 24
+    const t = Math.max(0, Math.min(1, (vx - 2) / 20))
+    const r = Math.round(FROM[0] + (TO[0] - FROM[0]) * t)
+    const g = Math.round(FROM[1] + (TO[1] - FROM[1]) * t)
+    const b = Math.round(FROM[2] + (TO[2] - FROM[2]) * t)
+    return [r, g, b, alpha]
+  })
+}
+
+/**
+ * 生成菜单栏托盘 NativeImage（Lucide Activity 纯波动折线）。
+ * active=false 时启用 template 模式以自适应 macOS 菜单栏；active=true 时保留青→紫渐变色。
  */
 export function createTrayIcon(active: boolean, scale = 2): NativeImage {
-  const size = 16 * scale
-  const center = (size - 1) / 2
-  const outer = size * 0.42
-  const inner = size * 0.28
-
-  const buffer = encodePng(size, (x, y) => {
-    const dx = x - center
-    const dy = y - center
-    const dist = Math.sqrt(dx * dx + dy * dy)
-
-    if (active) {
-      // 青色活动点位于右下
-      const adx = x - size * 0.74
-      const ady = y - size * 0.74
-      if (Math.sqrt(adx * adx + ady * ady) <= size * 0.15) return [34, 211, 238, 255]
-    }
-
-    if (dist <= outer && dist >= inner) {
-      // 环上做 12 点方向的缺口，形成"计时器"观感
-      const angle = Math.atan2(dy, dx)
-      const gap = Math.abs(angle + Math.PI / 2) < 0.35
-      if (!gap) return active ? [34, 211, 238, 255] : [0, 0, 0, 255]
-    }
-    if (dist < inner * 0.45) return active ? [34, 211, 238, 255] : [0, 0, 0, 255]
-    return [0, 0, 0, 0]
-  })
-
+  const buffer = renderTrayIconPng(active, scale)
   const image = nativeImage.createFromBuffer(buffer, { scaleFactor: scale })
   image.setTemplateImage(!active)
   return image

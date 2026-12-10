@@ -339,6 +339,10 @@ export function createRuntime(
     // 内存里的计数在重启或重扫后会与库不一致，这里统一用事件聚合覆盖。
     try {
       attachTurnStats(db, snapshot.tasks)
+      // 进行中费用与实时任务列表同源：按各未结束任务的当前本轮费用汇总
+      snapshot.summary.runningCostUsd = snapshot.tasks
+        .filter((t) => t.status !== 'ended')
+        .reduce((sum, t) => sum + (t.costKnown ? t.turnCostUsd : 0), 0)
     } catch (error) {
       console.error('[runtime] attach turn stats failed', error)
     }

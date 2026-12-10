@@ -10,6 +10,7 @@ import type {
   TopTaskRow
 } from '@shared/types'
 import { dayKey , startOfDay } from '@shared/format'
+import { listOpenTasks } from './tasks'
 
 /**
  * 统计口径（重要）：
@@ -48,16 +49,16 @@ export function summaryFor(db: Database.Database, from: number, to: number): Mon
     cost_usd: number | null
   }
 
-  // 状态是"此刻"的属性，与区间无关
-  const open = db
-    .prepare(
-      `SELECT
-         SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running,
-         SUM(CASE WHEN status = 'idle' THEN 1 ELSE 0 END) AS idle,
-         SUM(CASE WHEN status = 'running' THEN cost_usd ELSE 0 END) AS running_cost
-       FROM tasks WHERE status IN ('running','idle')`
-    )
-    .get() as { running: number | null; idle: number | null; running_cost: number | null }
+  // 状态是"此刻"的属性，与区间无关；进行中费用按本轮（turnCostUsd）口径与实时任务对齐
+  const openTasks = listOpenTasks(db)
+  let runningCount = 0
+  let idleCount = 0
+  let runningCostUsd = 0
+  for (const task of openTasks) {
+    if (task.status === 'running') runningCount += 1
+    else if (task.status === 'idle') idleCount += 1
+    if (task.costKnown) runningCostUsd += task.turnCostUsd
+  }
 
   const input = usage.input_tokens ?? 0
   const read = usage.cache_read_tokens ?? 0
@@ -65,15 +66,15 @@ export function summaryFor(db: Database.Database, from: number, to: number): Mon
   const denom = input + read + write
 
   return {
-    runningCount: open.running ?? 0,
-    idleCount: open.idle ?? 0,
+    runningCount,
+    idleCount,
     todayTasks: usage.tasks ?? 0,
     todayInputTokens: input,
     todayOutputTokens: usage.output_tokens ?? 0,
     todayCacheReadTokens: read,
     todayCostUsd: usage.cost_usd ?? 0,
     avgCacheHitRate: denom > 0 ? read / denom : null,
-    runningCostUsd: open.running_cost ?? 0
+    runningCostUsd
   }
 }
 

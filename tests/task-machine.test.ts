@@ -335,4 +335,48 @@ describe('TaskMachine 计费与汇总', () => {
     expect(after.lastEventAt).toBe(oldTs)
     expect(after.endedAt).toBe(oldTs)
   })
+
+  it('summary().runningCostUsd 仅汇总进行中任务的当前轮次费用', () => {
+    const machine = makeMachine()
+    const t0 = Date.now() - 10_000
+
+    // 第 1 轮产生 $1 费用（codex-mini 测试夹具输入 $1/M）
+    machine.ingest(
+      delta({
+        ts: t0,
+        externalSessionId: 'multi-turn-cost',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        dedupeKey: 'turn1-u1'
+      })
+    )
+    expect(machine.list()[0].costUsd).toBeCloseTo(1, 5)
+    expect(machine.summary(t0 + 1_000).runningCostUsd).toBeCloseTo(1, 5)
+
+    // 新开第 2 轮（先发送 turnStart 信号，再接收第 2 轮的 $0.25 用量事件，会话累计 $1.25）
+    machine.ingest(
+      delta({
+        ts: t0 + 5_000,
+        externalSessionId: 'multi-turn-cost',
+        turnStart: true,
+        inputTokens: 0,
+        outputTokens: 0,
+        dedupeKey: 'turn2-start'
+      })
+    )
+    machine.ingest(
+      delta({
+        ts: t0 + 6_000,
+        externalSessionId: 'multi-turn-cost',
+        inputTokens: 250_000,
+        outputTokens: 0,
+        dedupeKey: 'turn2-u1'
+      })
+    )
+    const task = machine.list()[0]
+    expect(task.status).toBe('running')
+    expect(task.costUsd).toBeCloseTo(1.25, 5)
+    expect(task.turnCostUsd).toBeCloseTo(0.25, 5)
+    expect(machine.summary(t0 + 7_000).runningCostUsd).toBeCloseTo(0.25, 5)
+  })
 })
