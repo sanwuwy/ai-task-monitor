@@ -7,6 +7,7 @@ import {
   parseTranscriptObject,
   parseWorkspaceUris
 } from '../src/main/adapters/antigravity/parser'
+import { shouldEmitAntigravityIo } from '../src/main/adapters/antigravity'
 
 describe('Antigravity 路径与元数据解析', () => {
   it('仅匹配标准 transcript.jsonl 路径', () => {
@@ -143,9 +144,52 @@ describe('Antigravity 用量与轮次转换', () => {
       externalSessionId: 'root-parent',
       ts: rawTs + 1000,
       turnEnd: true,
+      endSignal: false,
       skipEventLog: true,
       dedupeKey: 'turn:end:conv-1:9'
     })
+
+    const mainDeltas = buildAntigravityDeltas(parsed!, {
+      conversationId: cid,
+      rootSessionId: cid,
+      relPath: `${cid}/.system_generated/logs/transcript.jsonl`,
+      offset: 500,
+      meta
+    })
+    expect(mainDeltas[1]).toMatchObject({
+      externalSessionId: cid,
+      turnEnd: true,
+      endSignal: true
+    })
+  })
+
+  it('shouldEmitAntigravityIo 尊重摘要库非 RUNNING 状态并允许更新的实时写入', () => {
+    const baseTs = Date.UTC(2026, 11, 10, 4, 14, 52)
+    expect(shouldEmitAntigravityIo(undefined, baseTs)).toBe(true)
+    expect(
+      shouldEmitAntigravityIo(
+        { conversationId: cid, status: 'CASCADE_RUN_STATUS_RUNNING', lastModifiedAt: baseTs },
+        baseTs
+      )
+    ).toBe(true)
+    expect(
+      shouldEmitAntigravityIo(
+        { conversationId: cid, status: 'CASCADE_RUN_STATUS_RUNNING', killed: true, lastModifiedAt: baseTs },
+        baseTs + 10_000
+      )
+    ).toBe(false)
+    expect(
+      shouldEmitAntigravityIo(
+        { conversationId: cid, status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedAt: baseTs },
+        baseTs + 1_000
+      )
+    ).toBe(false)
+    expect(
+      shouldEmitAntigravityIo(
+        { conversationId: cid, status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedAt: baseTs },
+        baseTs + 3_000
+      )
+    ).toBe(true)
   })
 
   it('extractAntigravitySpans 正确处理单步同秒与多轮边界', () => {

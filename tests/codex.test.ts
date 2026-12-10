@@ -114,6 +114,33 @@ describe('Codex 注入消息与会话角色判定', () => {
         source: { subagent: { thread_spawn: { parent_thread_id: 'main-1' } } }
       })
     ).toEqual({ isGuardian: false, isSubagent: true, parentId: 'main-1' })
+
+    expect(
+      inspectCodexSessionMeta({
+        id: 'att-1',
+        attached_thread: true,
+        forked_from_id: 'main-1',
+        thread_source: 'user'
+      })
+    ).toEqual({ isGuardian: false, isSubagent: true, parentId: 'main-1' })
+
+    expect(
+      inspectCodexSessionMeta({
+        id: 'att-2',
+        attached_thread: true,
+        history_base: { thread_id: 'main-1' },
+        thread_source: 'user'
+      })
+    ).toEqual({ isGuardian: false, isSubagent: true, parentId: 'main-1' })
+
+    // 普通手动 fork（无 attached_thread: true）仍为独立会话
+    expect(
+      inspectCodexSessionMeta({
+        id: 'fork-1',
+        forked_from_id: 'main-1',
+        thread_source: 'user'
+      })
+    ).toEqual({ isGuardian: false, isSubagent: false, parentId: undefined })
   })
 })
 
@@ -273,6 +300,58 @@ describe('CodexAdapter 子代理归并与轮次边界隔离', () => {
     expect(deltas.some((d) => d.dedupeKey.startsWith('model:'))).toBe(false)
     // 子代理不会推 meta:... 事件
     expect(deltas.filter((d) => d.dedupeKey.startsWith('meta:'))).toHaveLength(1)
+  })
+
+  it('attached_thread=true 附属线程归并到原会话，不建独立任务、不开假轮次', () => {
+    const { deltas, signals, feed } = makeAdapter()
+    const base = Date.now() - 30_000
+    const iso = (offsetMs: number) => new Date(base + offsetMs).toISOString()
+    const mainId = '01a25e18-5c31-7990-864c-854d6a53c406'
+    const attachedId = '01a25e1f-9ef7-7ab1-8780-168966136cbc'
+    const attachedRel = `2026/12/10/rollout-2026-12-10T12-04-21-${attachedId}.jsonl`
+
+    feed(attachedRel, [
+      {
+        timestamp: iso(0),
+        type: 'session_meta',
+        payload: {
+          id: attachedId,
+          attached_thread: true,
+          forked_from_id: mainId,
+          history_base: { thread_id: mainId },
+          thread_source: 'user',
+          cwd: '/repo/module-app'
+        }
+      },
+      { timestamp: iso(50), type: 'event_msg', payload: { type: 'turn_aborted' } },
+      {
+        timestamp: iso(100),
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '重放用户输入' }] }
+      },
+      {
+        timestamp: iso(200),
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: { last_token_usage: { input_tokens: 1200, cached_input_tokens: 800, output_tokens: 150 } }
+        }
+      }
+    ])
+
+    expect(deltas.every((d) => d.externalSessionId === mainId)).toBe(true)
+    expect(deltas.some((d) => d.turnStart)).toBe(false)
+    expect(deltas.some((d) => d.dedupeKey.startsWith('meta:'))).toBe(false)
+    expect(signals).toHaveLength(0)
+
+    const tokenEvents = deltas.filter((d) => d.inputTokens + d.outputTokens + d.cacheReadTokens > 0)
+    expect(tokenEvents).toHaveLength(1)
+    expect(tokenEvents[0]).toMatchObject({
+      externalSessionId: mainId,
+      inputTokens: 400,
+      cacheReadTokens: 800,
+      outputTokens: 150
+    })
   })
 })
 

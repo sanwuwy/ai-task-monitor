@@ -615,7 +615,11 @@ export function isInjectedCodexUserText(text: string): boolean {
   return CODEX_INJECTED_MARKERS.some((marker) => text.includes(marker))
 }
 
-/** 识别 Codex session_meta 的线程角色：guardian_review / subagent / 主会话 */
+/**
+ * 识别 Codex session_meta 的线程角色：guardian_review / subagent（含 attached_thread）/ 主会话。
+ * Codex Desktop 的 attached_thread: true 附属线程归并到 forked_from_id / history_base.thread_id 对应的原会话；
+ * 普通手动 fork（attached_thread 不为 true 且 thread_source === 'user'）仍保持独立会话。
+ */
 export function inspectCodexSessionMeta(payload: Record<string, unknown>): {
   isGuardian: boolean
   isSubagent: boolean
@@ -627,9 +631,17 @@ export function inspectCodexSessionMeta(payload: Record<string, unknown>): {
   const isGuardian =
     threadSource === 'guardian_review' || Boolean(subagent && str(subagent.other) === 'guardian')
   const spawn = subagent && isRecord(subagent.thread_spawn) ? subagent.thread_spawn : null
+  const attachedThread = payload.attached_thread === true
+  const historyBase = isRecord(payload.history_base) ? payload.history_base : null
+  const attachedParentId = attachedThread
+    ? (str(payload.forked_from_id) ?? (historyBase ? str(historyBase.thread_id) : undefined))
+    : undefined
   const parentId =
-    str(payload.parent_thread_id) ?? (spawn ? str(spawn.parent_thread_id) : undefined)
-  const isSubagent = !isGuardian && Boolean(parentId || threadSource === 'subagent' || subagent)
+    str(payload.parent_thread_id) ??
+    (spawn ? str(spawn.parent_thread_id) : undefined) ??
+    attachedParentId
+  const isSubagent =
+    !isGuardian && Boolean(parentId || threadSource === 'subagent' || subagent || attachedThread)
   return { isGuardian, isSubagent, parentId }
 }
 

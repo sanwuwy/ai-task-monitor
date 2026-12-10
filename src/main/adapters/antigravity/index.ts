@@ -111,10 +111,18 @@ export class AntigravityAdapter extends BaseAdapter {
 
     const rootSessionId = this.resolveRootSession(conversationId)
     this.seenConversations.add(rootSessionId)
-    this.markIo(rootSessionId, meta)
 
     const parsed = parseTranscriptObject(obj)
-    if (!parsed) return
+    if (!parsed) {
+      this.markIo(rootSessionId, meta)
+      return
+    }
+
+    const isMainFinalReply =
+      parsed.kind === 'planner_usage' && parsed.isTurnComplete && conversationId === rootSessionId
+    if (!isMainFinalReply) {
+      this.markIo(rootSessionId, meta)
+    }
 
     const convMeta = this.metaMap.get(rootSessionId) ?? this.metaMap.get(conversationId)
     const deltas = buildAntigravityDeltas(parsed, {
@@ -131,10 +139,11 @@ export class AntigravityAdapter extends BaseAdapter {
 
   private markIo(sessionId: string, meta: LineContext): void {
     if (Date.now() - meta.mtimeMs > 180_000) return
+    const convMeta = this.metaMap.get(sessionId)
+    if (!shouldEmitAntigravityIo(convMeta, meta.mtimeMs)) return
     const bucket = Math.floor(Date.now() / 30_000)
     if (this.ioBucket.get(sessionId) === bucket) return
     this.ioBucket.set(sessionId, bucket)
-    const convMeta = this.metaMap.get(sessionId)
     this.emitState({
       tool: this.id,
       sessionId,
@@ -251,4 +260,21 @@ export class AntigravityAdapter extends BaseAdapter {
       return null
     })
   }
+}
+
+/**
+ * 判断 Antigravity transcript 的写入是否允许触发 io(active) 信号：
+ * 当摘要库已明确标注为非 RUNNING（如 IDLE / ERROR / killed）且文件没有明显晚于摘要时间的新写入时，
+ * 不再因 mtime 在 3 分钟内就把已完成任务拉回运行中。
+ */
+export function shouldEmitAntigravityIo(
+  meta: AntigravityMeta | undefined,
+  fileMtimeMs: number
+): boolean {
+  if (!meta) return true
+  if (meta.killed) return false
+  if (meta.status && meta.status !== 'CASCADE_RUN_STATUS_RUNNING') {
+    return meta.lastModifiedAt !== undefined && fileMtimeMs > meta.lastModifiedAt + 2_000
+  }
+  return true
 }

@@ -213,6 +213,7 @@ export function buildAntigravityDeltas(
       tokensSource: 'unavailable',
       skipEventLog: true,
       turnEnd: true,
+      endSignal: conversationId === rootSessionId,
       dedupeKey: `turn:end:${conversationId}:${stepKey}`,
       ...emptyUsage()
     })
