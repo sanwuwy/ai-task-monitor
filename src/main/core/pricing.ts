@@ -19,8 +19,21 @@ function toRegExp(pattern: string): RegExp {
   return new RegExp(`^${escaped}$`, 'i')
 }
 
+function findBestMatch(name: string, rows: PricingRow[]): PricingRow | null {
+  let best: PricingRow | null = null
+  for (const row of rows) {
+    if (!row.match || row.match === '*') continue
+    if (toRegExp(row.match).test(name)) {
+      if (!best || row.match.length > best.match.length) best = row
+    }
+  }
+  return best
+}
+
 /**
  * 模型名 → 价目行。优先最长匹配（`claude-sonnet*` 优先于 `*`），
+ * 同时将版本号中的横杠次版本号归一化为点号（如 `claude-opus-5-5-medium` → `claude-opus-5.5-medium`），
+ * 与原名竞争最长匹配，避免误伤 `kimi-k3-1` 等显式横杠别名。
  * 未匹配到具名模型时返回 fallback（通常为 0 价），由界面标灰提示补录。
  */
 export function matchPrice(model: string | undefined, rows: PricingRow[]): PricedModel {
@@ -37,13 +50,14 @@ export function matchPrice(model: string | undefined, rows: PricingRow[]): Price
     }
   }
 
-  let best: PricingRow | null = null
-  for (const row of rows) {
-    if (!row.match || row.match === '*') continue
-    if (toRegExp(row.match).test(name)) {
-      if (!best || row.match.length > best.match.length) best = row
-    }
+  const normalized = name.replace(/(^|[-a-z])(\d+)-(\d)(?=$|[-a-z])/g, '$1$2.$3')
+  const directBest = findBestMatch(name, rows)
+  const normBest = normalized !== name ? findBestMatch(normalized, rows) : null
+  let best: PricingRow | null = directBest
+  if (normBest && (!directBest || normBest.match.length > directBest.match.length)) {
+    best = normBest
   }
+
   if (best) {
     return {
       row: best,
@@ -101,7 +115,12 @@ export function ratesFor(
 /** 人民币计价模型折算美元用的固定汇率（与价目表展示口径一致） */
 export const CNY_TO_USD = 7.1
 
-export function computeCost(usage: TokenUsage, price: PricingRow | null, ts?: number): number {
+export function computeCost(
+  usage: TokenUsage,
+  price: PricingRow | null,
+  ts?: number,
+  fxRate = CNY_TO_USD
+): number {
   if (!price) return 0
   const rates = ratesFor(price, ts)
   const perM = 1_000_000
@@ -110,8 +129,9 @@ export function computeCost(usage: TokenUsage, price: PricingRow | null, ts?: nu
     (usage.outputTokens / perM) * rates.outputPerM +
     (usage.cacheReadTokens / perM) * rates.cacheReadPerM +
     (usage.cacheWriteTokens / perM) * rates.cacheWritePerM
-  // 价目按厂商原币种保存（国内厂商为人民币），入库统一折算成美元
-  const cost = price.currency === 'CNY' ? native / CNY_TO_USD : native
+  // 价目按厂商原币种保存（国内厂商为人民币），入库统一折算成美元（默认按当前界面 fxRate 保持往返一致）
+  const rate = Number.isFinite(fxRate) && fxRate > 0 ? fxRate : CNY_TO_USD
+  const cost = price.currency === 'CNY' ? native / rate : native
   if (!Number.isFinite(cost) || cost < 0) return 0
   return Math.round(cost * 1e6) / 1e6
 }

@@ -6,6 +6,7 @@ import { TaskMachine } from '../src/main/core/task-machine'
 const SETTINGS: AppSettings = { ...DEFAULT_SETTINGS, idleThresholdMs: 90_000 }
 const PRICING: PricingRow[] = [
   { id: 'codex', provider: 'OpenAI', match: 'codex-*', inputPerM: 1, outputPerM: 10, cacheReadPerM: 0.1, cacheWritePerM: 1, status: 'verified' },
+  { id: 'gpt5mini', provider: 'OpenAI', match: 'gpt-5-mini*', inputPerM: 0.25, outputPerM: 2, cacheReadPerM: 0.025, cacheWritePerM: 0, status: 'verified' },
   { id: 'fallback', provider: '未知', match: '*', inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, status: 'pending' }
 ]
 
@@ -378,5 +379,84 @@ describe('TaskMachine 计费与汇总', () => {
     expect(task.costUsd).toBeCloseTo(1.25, 5)
     expect(task.turnCostUsd).toBeCloseTo(0.25, 5)
     expect(machine.summary(t0 + 7_000).runningCostUsd).toBeCloseTo(0.25, 5)
+  })
+
+  it('keepTaskModel=true 时保留父任务主模型并按子事件自身模型计费', () => {
+    const machine = makeMachine()
+    const t0 = Date.now() - 5_000
+    machine.ingest(
+      delta({
+        ts: t0,
+        externalSessionId: 'sub-model-sess',
+        model: 'codex-mini',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        dedupeKey: 'main-1'
+      })
+    )
+    machine.ingest(
+      delta({
+        ts: t0 + 1_000,
+        externalSessionId: 'sub-model-sess',
+        model: 'gpt-5-mini',
+        keepTaskModel: true,
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        dedupeKey: 'sub-1'
+      })
+    )
+    const task = machine.list()[0]
+    expect(task.model).toBe('codex-mini')
+    expect(task.costUsd).toBeCloseTo(1 + 0.25, 5)
+  })
+
+  it('allowUpdate=true 时同 dedupeKey 按更大用量差值升级且不重复计 eventCount', () => {
+    const machine = makeMachine()
+    const t0 = Date.now() - 5_000
+    machine.ingest(
+      delta({
+        ts: t0,
+        tool: 'claude-code',
+        externalSessionId: 'cc-stream',
+        model: 'codex-mini',
+        inputTokens: 1000,
+        outputTokens: 5,
+        dedupeKey: 'msg:m1',
+        allowUpdate: true
+      })
+    )
+    // 同 message.id 收到流式最终行（output=205）
+    const res = machine.ingest(
+      delta({
+        ts: t0 + 500,
+        tool: 'claude-code',
+        externalSessionId: 'cc-stream',
+        model: 'codex-mini',
+        inputTokens: 1000,
+        outputTokens: 205,
+        dedupeKey: 'msg:m1',
+        allowUpdate: true
+      })
+    )
+    // 再次到达相同/更小值不重复计
+    const resDup = machine.ingest(
+      delta({
+        ts: t0 + 600,
+        tool: 'claude-code',
+        externalSessionId: 'cc-stream',
+        model: 'codex-mini',
+        inputTokens: 1000,
+        outputTokens: 205,
+        dedupeKey: 'msg:m1',
+        allowUpdate: true
+      })
+    )
+    expect(res.applied).toBe(true)
+    expect(resDup.applied).toBe(false)
+    const task = machine.list()[0]
+    expect(task.eventCount).toBe(1)
+    expect(task.inputTokens).toBe(1000)
+    expect(task.outputTokens).toBe(205)
+    expect(task.costUsd).toBeCloseTo((1000 / 1e6) * 1 + (205 / 1e6) * 10, 6)
   })
 })

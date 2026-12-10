@@ -547,7 +547,7 @@ export class CodexAdapter extends BaseAdapter {
       reasoning = num(last.reasoning_output_tokens)
       cacheWrite = num(last.cache_write_input_tokens)
     } else if (total) {
-      const prev = this.totals.get(session.sessionId) ?? { input: 0, cached: 0, output: 0 }
+      const prev = this.totals.get(meta.relPath) ?? { input: 0, cached: 0, output: 0 }
       const cur = {
         input: num(total.input_tokens),
         cached: num(total.cached_input_tokens),
@@ -557,14 +557,14 @@ export class CodexAdapter extends BaseAdapter {
       input = cur.input >= prev.input ? cur.input - prev.input : cur.input
       cached = cur.cached >= prev.cached ? cur.cached - prev.cached : cur.cached
       output = cur.output >= prev.output ? cur.output - prev.output : cur.output
-      this.totals.set(session.sessionId, cur)
+      this.totals.set(meta.relPath, cur)
     } else {
       return
     }
 
     if (input === 0 && cached === 0 && output === 0) return
     if (total) {
-      this.totals.set(session.sessionId, {
+      this.totals.set(meta.relPath, {
         input: num(total.input_tokens),
         cached: num(total.cached_input_tokens),
         output: num(total.output_tokens)
@@ -583,6 +583,7 @@ export class CodexAdapter extends BaseAdapter {
       authoritativeTitle: true,
       // 没有真实模型时留空：provider 名（openai）不是模型名，写成它会覆盖已知真值
       model: isModelName(session.model) ? session.model : undefined,
+      keepTaskModel: this.subagents.has(meta.relPath),
       inputTokens: billableInput,
       outputTokens: output,
       cacheReadTokens: cached,

@@ -45,7 +45,7 @@ import { buildSnapshot } from './core/snapshot'
 import { evaluateTask } from './core/alerts'
 import type { CursorStore } from './collectors/jsonl-tailer'
 
-const EVENTS_COST_VERSION = 22
+const EVENTS_COST_VERSION = 23
 
 export interface RuntimeHooks {
   onSnapshot: (snapshot: SnapshotPayload) => void
@@ -218,7 +218,7 @@ export function createRuntime(
   // 事件级费用回填：必须在 hydrate 之前完成 —— 否则内存里装载的是旧的任务费用，
   // 下一次落盘又会把它写回去，重算等于没做。
   if (settings.eventsCostVersion !== EVENTS_COST_VERSION) {
-    const result = recomputeEventCosts(db, pricing)
+    const result = recomputeEventCosts(db, pricing, settings.fxRate)
     settings = writeSettings(db, { eventsCostVersion: EVENTS_COST_VERSION })
     console.log(
       `[db] recomputed event costs (${result.updated}/${result.total} rows) v${EVENTS_COST_VERSION}`
@@ -262,7 +262,7 @@ export function createRuntime(
   // 价目表口径可能已升级（如新增「待确认」态），启动时按当前价目重算成本标记
   machine.refreshConfig(settings, pricing)
 
-  const writer = new BatchWriter(() => db, machine, () => pricing)
+  const writer = new BatchWriter(() => db, machine, () => pricing, () => settings.fxRate)
 
   const cursors: CursorStore = {
     get: (path) => {
@@ -390,6 +390,18 @@ export function createRuntime(
     alerts: evaluateTask(task, settings)
   })
 
+  const syncMachineCosts = (): void => {
+    const updatedTasks = db
+      .prepare('SELECT id, cost_usd, cost_known FROM tasks')
+      .all() as Array<{ id: string; cost_usd: number; cost_known: number }>
+    for (const row of updatedTasks) {
+      const task = machine.getTask(row.id)
+      if (!task) continue
+      task.costUsd = row.cost_usd
+      task.costKnown = row.cost_known === 1
+    }
+  }
+
   const runtime: Runtime = {
     db,
     machine,
@@ -402,6 +414,12 @@ export function createRuntime(
     updateSettings: (patch) => {
       const before = settings
       settings = writeSettings(db, patch)
+      if (before.fxRate !== settings.fxRate) {
+        writer.flush(true)
+        const result = recomputeEventCosts(db, pricing, settings.fxRate)
+        console.log(`[fxRate] recomputed ${result.updated}/${result.total} events (${settings.fxRate})`)
+        syncMachineCosts()
+      }
       machine.refreshConfig(settings, pricing)
       if (
         before.bridgePort !== settings.bridgePort ||
@@ -419,17 +437,9 @@ export function createRuntime(
       pricing = replacePricing(db, rows)
       // 先刷出待写入事件，再按新价目重算历史事件并回填内存状态机，确保界面即时生效
       writer.flush(true)
-      const result = recomputeEventCosts(db, pricing)
+      const result = recomputeEventCosts(db, pricing, settings.fxRate)
       console.log(`[pricing] recomputed ${result.updated}/${result.total} events`)
-      const updatedTasks = db
-        .prepare('SELECT id, cost_usd, cost_known FROM tasks')
-        .all() as Array<{ id: string; cost_usd: number; cost_known: number }>
-      for (const row of updatedTasks) {
-        const task = machine.getTask(row.id)
-        if (!task) continue
-        task.costUsd = row.cost_usd
-        task.costKnown = row.cost_known === 1
-      }
+      syncMachineCosts()
       machine.refreshConfig(settings, pricing)
       publish(true)
       return pricing
@@ -531,7 +541,7 @@ export async function startRuntime(runtime: Runtime): Promise<void> {
         console.log(`[model] filled ${filled} codebuddy tasks from workspace index`)
         // 模型是费用计算的前提：补上模型后必须按新模型重算一次事件费用，
         // 否则历史事件仍是「模型未知时算出的 0」，界面继续显示 —。
-        const result = recomputeEventCosts(runtime.db, runtime.getPricing())
+        const result = recomputeEventCosts(runtime.db, runtime.getPricing(), runtime.getSettings().fxRate)
         console.log(`[model] repriced ${result.updated}/${result.total} events`)
       }
     }

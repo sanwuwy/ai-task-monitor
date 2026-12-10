@@ -78,6 +78,10 @@ export interface UsageDelta extends TokenUsage {
   turnEnd?: boolean
   /** 标题由数据源稳定生成，应覆盖任务上的旧标题 */
   authoritativeTitle?: boolean
+  /** 仅用于该事件自身计价，不覆盖任务上已有的主模型（如子代理/附属线程） */
+  keepTaskModel?: boolean
+  /** 同 dedupeKey 再次到达且用量更大时按差值升级更新（如 Claude Code 流式多行同 message.id） */
+  allowUpdate?: boolean
 }
 
 export interface TaskSnapshot extends TokenUsage {

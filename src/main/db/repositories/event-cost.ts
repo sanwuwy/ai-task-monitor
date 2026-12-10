@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3'
 import type { PricingRow, TokenUsage } from '@shared/types'
-import { computeCost, matchPrice } from '../../core/pricing'
+import { CNY_TO_USD, computeCost, matchPrice } from '../../core/pricing'
 
 /**
  * 重算用量流水的事件级费用。
@@ -13,7 +13,8 @@ import { computeCost, matchPrice } from '../../core/pricing'
  */
 export function recomputeEventCosts(
   db: Database.Database,
-  pricing: PricingRow[]
+  pricing: PricingRow[],
+  fxRate = CNY_TO_USD
 ): { updated: number; total: number } {
   const rows = db
     .prepare(
@@ -72,7 +73,7 @@ export function recomputeEventCosts(
       // 事件当初是按「当时生效的模型」计价的，任务合并后统一用最后一个模型名重算，
       // 会把历史上真实算出的金额清零（如 gpt-6-astra 时期的消费遇到 gpt-6.2-sol 无价）。
       if (!price) continue
-      const value = computeCost(usage, price, row.ts)
+      const value = computeCost(usage, price, row.ts, fxRate)
       if (Math.abs(value - row.cost_usd) > 1e-9) {
         update.run(value, row.id)
         updated += 1

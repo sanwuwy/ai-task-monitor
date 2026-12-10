@@ -38,7 +38,7 @@ export interface DshSession {
   titleSource?: string
   model?: string
   /** usage 事件：assistant/message 上携带的增量 */
-  messages: Array<{ seq: number; time: number; turn?: number; usage: DshUsage }>
+  messages: Array<{ seq: number; time: number; turn?: number; model?: string; usage: DshUsage }>
   turns: Array<{ kind: 'start' | 'end'; seq: number; time: number; turn?: number; reason?: string }>
   titles: Array<{ seq: number; time: number; title: string; source?: string }>
   /** 会话内出现过的最大 seq，用于增量判断 */
@@ -184,7 +184,7 @@ export function parseDshSession(buffer: Buffer, sessionId: string): DshSession |
         if (parsed.inputTokens + parsed.outputTokens + parsed.cacheReadTokens + parsed.cacheWriteTokens === 0) {
           break
         }
-        session.messages.push({ seq, time, turn: num(data.turn), usage: parsed })
+        session.messages.push({ seq, time, turn: num(data.turn), model: session.model, usage: parsed })
         break
       }
       default:

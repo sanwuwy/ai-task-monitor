@@ -62,12 +62,22 @@ export interface TaskMachineDeps {
  * 任务状态机：内存中维护实时任务视图，是界面与托盘的唯一数据源。
  * 写入数据库由 BatchWriter 从此处取脏任务，保证"内存先行、落库异步"。
  */
+interface ReplaceableEntry {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  reasoning: number
+  costUsd: number
+}
+
 export class TaskMachine {
   private readonly tasks = new Map<string, TaskSnapshot>()
   /** 会话基础 id → 当前活跃任务 id（用于 burst 切分） */
   private readonly latestByBase = new Map<string, string>()
   private readonly seen = new Set<string>()
   private readonly seenOrder: string[] = []
+  private readonly replaceable = new Map<string, ReplaceableEntry>()
   private dirty = new Set<string>()
   private settings: AppSettings
   private pricingRows: PricingRow[]
@@ -132,9 +142,11 @@ export class TaskMachine {
     if (!task && !isBackfill) taskId = this.tasks.has(taskId) ? `${baseId}~${eventTs}` : taskId
 
     const dedupe = `${taskId}#${delta.dedupeKey}`
-    if (this.seen.has(dedupe)) return { applied: false, taskId }
-
     const now = Date.now()
+    if (this.seen.has(dedupe)) {
+      if (!delta.allowUpdate || !task) return { applied: false, taskId }
+      return this.applyDeltaUpdate(task, taskId, dedupe, delta, eventTs, now)
+    }
 
     // 只有元信息 / 标题的信号（skipEventLog 且无 token、无轮次边界）不足以
     // 证明「发生过一次对话」。兜底轮询重读旧文件时会重新推送这类事件，
@@ -203,19 +215,26 @@ export class TaskMachine {
     if (delta.project && task.project !== delta.project) task.project = delta.project
 
     const modelBefore = task.model
-    // 统一的模型守卫：任何适配器误传 provider 名都不会污染任务
-    const nextModel = usableModel(delta.model)
-    if (nextModel) task.model = nextModel
+    // 统一的模型守卫：任何适配器误传 provider 名都不会污染任务；
+    // keepTaskModel=true 时（子代理/附属线程）仅在该任务尚未解析出模型时兜底，不覆盖父任务主模型
+    const eventModel = usableModel(delta.model)
+    if (eventModel && (!delta.keepTaskModel || !task.model)) {
+      task.model = eventModel
+    }
+    if (SOURCE_WEIGHT[delta.tokensSource] > SOURCE_WEIGHT[task.tokensSource]) {
+      task.tokensSource = delta.tokensSource
+    }
 
     const input = positive(delta.inputTokens)
     const output = positive(delta.outputTokens)
     const cacheRead = positive(delta.cacheReadTokens)
     const cacheWrite = positive(delta.cacheWriteTokens)
+    const reasoning = positive(delta.reasoningTokens)
     task.inputTokens += input
     task.outputTokens += output
     task.cacheReadTokens += cacheRead
     task.cacheWriteTokens += cacheWrite
-    task.reasoningTokens += positive(delta.reasoningTokens)
+    task.reasoningTokens += reasoning
     task.turnInputTokens += input
     task.turnOutputTokens += output
     task.turnCacheReadTokens += cacheRead
@@ -227,20 +246,22 @@ export class TaskMachine {
     // 后者在 token 被重复导入或缺模型时会与事件流水不一致，
     // 而事件流水是统计与导出的唯一真值。
     const hasUsage = input + output + cacheRead + cacheWrite > 0
+    let deltaCost = 0
     if (hasUsage && !delta.skipEventLog) {
-      const price = matchPrice(task.model, this.pricingRows)
+      const price = matchPrice(eventModel ?? task.model, this.pricingRows)
       const billable =
         (task.tokensSource === 'native' || task.tokensSource === 'bridge') && !price.pending
       if (billable && price.row) {
-        const deltaCost = computeCost(
+        deltaCost = computeCost(
           { inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, reasoningTokens: 0 },
           price.row,
-          eventTs
+          eventTs,
+          this.settings.fxRate
         )
         task.costUsd += deltaCost
         task.turnCostUsd += deltaCost
         // 模型是这条事件才解析出来的：把此前按「无单价」累积的 0 补回来（含本轮费用）
-        if (nextModel && nextModel !== modelBefore && modelBefore === undefined && task.eventCount > 1) {
+        if (eventModel && !delta.keepTaskModel && eventModel !== modelBefore && modelBefore === undefined && task.eventCount > 1) {
           const prior = {
             inputTokens: task.inputTokens - input,
             outputTokens: task.outputTokens - output,
@@ -248,7 +269,7 @@ export class TaskMachine {
             cacheWriteTokens: task.cacheWriteTokens - cacheWrite,
             reasoningTokens: 0
           }
-          const priorCost = computeCost(prior, price.row, task.turnStartedAt || eventTs)
+          const priorCost = computeCost(prior, price.row, task.turnStartedAt || eventTs, this.settings.fxRate)
           task.costUsd = Math.max(task.costUsd, priorCost + deltaCost)
 
           const priorTurn = {
@@ -258,14 +279,20 @@ export class TaskMachine {
             cacheWriteTokens: Math.max(0, task.turnCacheWriteTokens - cacheWrite),
             reasoningTokens: 0
           }
-          const priorTurnCost = computeCost(priorTurn, price.row, task.turnStartedAt || eventTs)
+          const priorTurnCost = computeCost(priorTurn, price.row, task.turnStartedAt || eventTs, this.settings.fxRate)
           task.turnCostUsd = Math.max(task.turnCostUsd, priorTurnCost + deltaCost)
         }
       }
-    }
-
-    if (SOURCE_WEIGHT[delta.tokensSource] > SOURCE_WEIGHT[task.tokensSource]) {
-      task.tokensSource = delta.tokensSource
+      if (delta.allowUpdate) {
+        this.replaceable.set(dedupe, {
+          input,
+          output,
+          cacheRead,
+          cacheWrite,
+          reasoning,
+          costUsd: deltaCost
+        })
+      }
     }
 
     // 纯元信息补录（仅同步 title / model / workspace / project，无用量、无轮次、无结束/强激活信号）：
@@ -527,6 +554,7 @@ export class TaskMachine {
     this.latestByBase.clear()
     this.seen.clear()
     this.seenOrder.length = 0
+    this.replaceable.clear()
     this.dirty.clear()
   }
 
@@ -614,12 +642,100 @@ export class TaskMachine {
     return Math.max(0, now - task.startedAt)
   }
 
+  private applyDeltaUpdate(
+    task: TaskSnapshot,
+    taskId: string,
+    dedupe: string,
+    delta: UsageDelta,
+    eventTs: number,
+    now: number
+  ): { applied: boolean; taskId: string } {
+    const prev = this.replaceable.get(dedupe)
+    if (!prev || delta.skipEventLog) return { applied: false, taskId }
+
+    const nextInput = Math.max(prev.input, positive(delta.inputTokens))
+    const nextOutput = Math.max(prev.output, positive(delta.outputTokens))
+    const nextCacheRead = Math.max(prev.cacheRead, positive(delta.cacheReadTokens))
+    const nextCacheWrite = Math.max(prev.cacheWrite, positive(delta.cacheWriteTokens))
+    const nextReasoning = Math.max(prev.reasoning, positive(delta.reasoningTokens))
+
+    const diffInput = nextInput - prev.input
+    const diffOutput = nextOutput - prev.output
+    const diffCacheRead = nextCacheRead - prev.cacheRead
+    const diffCacheWrite = nextCacheWrite - prev.cacheWrite
+    const diffReasoning = nextReasoning - prev.reasoning
+
+    if (diffInput + diffOutput + diffCacheRead + diffCacheWrite + diffReasoning === 0) {
+      return { applied: false, taskId }
+    }
+
+    const eventModel = usableModel(delta.model)
+    if (eventModel && (!delta.keepTaskModel || !task.model)) {
+      task.model = eventModel
+    }
+    if (SOURCE_WEIGHT[delta.tokensSource] > SOURCE_WEIGHT[task.tokensSource]) {
+      task.tokensSource = delta.tokensSource
+    }
+
+    task.inputTokens += diffInput
+    task.outputTokens += diffOutput
+    task.cacheReadTokens += diffCacheRead
+    task.cacheWriteTokens += diffCacheWrite
+    task.reasoningTokens += diffReasoning
+    task.turnInputTokens += diffInput
+    task.turnOutputTokens += diffOutput
+    task.turnCacheReadTokens += diffCacheRead
+    task.turnCacheWriteTokens += diffCacheWrite
+
+    const price = matchPrice(eventModel ?? task.model, this.pricingRows)
+    const billable =
+      (task.tokensSource === 'native' || task.tokensSource === 'bridge') && !price.pending
+    let nextCost = prev.costUsd
+    if (billable && price.row) {
+      nextCost = Math.max(
+        prev.costUsd,
+        computeCost(
+          {
+            inputTokens: nextInput,
+            outputTokens: nextOutput,
+            cacheReadTokens: nextCacheRead,
+            cacheWriteTokens: nextCacheWrite,
+            reasoningTokens: 0
+          },
+          price.row,
+          eventTs,
+          this.settings.fxRate
+        )
+      )
+    }
+    const diffCost = Math.max(0, nextCost - prev.costUsd)
+    task.costUsd += diffCost
+    task.turnCostUsd += diffCost
+
+    this.replaceable.set(dedupe, {
+      input: nextInput,
+      output: nextOutput,
+      cacheRead: nextCacheRead,
+      cacheWrite: nextCacheWrite,
+      reasoning: nextReasoning,
+      costUsd: nextCost
+    })
+
+    task.lastEventAt = Math.max(task.lastEventAt, eventTs)
+    this.recalculate(task, now)
+    this.dirty.add(taskId)
+    return { applied: true, taskId }
+  }
+
   private remember(key: string): void {
     this.seen.add(key)
     this.seenOrder.push(key)
     if (this.seenOrder.length > SEEN_LIMIT) {
       const drop = this.seenOrder.splice(0, Math.floor(SEEN_LIMIT * 0.2))
-      for (const key of drop) this.seen.delete(key)
+      for (const key of drop) {
+        this.seen.delete(key)
+        this.replaceable.delete(key)
+      }
     }
   }
 }

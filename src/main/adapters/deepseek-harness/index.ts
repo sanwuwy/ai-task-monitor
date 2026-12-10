@@ -201,6 +201,7 @@ export class DeepSeekHarnessAdapter extends BaseAdapter {
         seq: message.seq,
         delta: {
           ...base,
+          model: message.model ?? session.model,
           ts: message.time,
           tokensSource: 'native',
           inputTokens: message.usage.inputTokens,

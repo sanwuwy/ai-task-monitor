@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3'
 import type { PricingRow, UsageDelta } from '@shared/types'
 import { upsertTasks } from '../db/repositories/tasks'
 import { insertUsageEvents, type UsageEventRow } from '../db/repositories/usage'
-import { computeCost, matchPrice } from './pricing'
+import { computeCost, CNY_TO_USD, matchPrice } from './pricing'
 import type { TaskMachine } from './task-machine'
 
 const MAX_QUEUE = 8000
@@ -15,33 +15,47 @@ export class BatchWriter {
   private queue: UsageEventRow[] = []
   /** 待落库的轮次操作：start 开新轮并闭合上一条，end 闭合当前轮 */
   private turnOps: Array<{ taskId: string; kind: 'start' | 'end'; ts: number }> = []
+  /** 记录首轮模型尚未到达时写了 0 费用事件的任务，模型一到立刻补算 */
+  private readonly zeroCostTasks = new Set<string>()
+  private readonly pendingReprice = new Map<string, string>()
   private lastFlushAt = 0
   private insertedTotal = 0
 
   constructor(
     private readonly db: () => Database.Database | null,
     private readonly machine: TaskMachine,
-    private readonly pricing: () => PricingRow[]
+    private readonly pricing: () => PricingRow[],
+    private readonly fxRate: () => number = () => CNY_TO_USD
   ) {}
 
   enqueue(taskId: string, delta: UsageDelta, resolvedModel?: string): void {
     if (this.queue.length >= MAX_QUEUE) {
       this.queue.splice(0, Math.floor(MAX_QUEUE / 4))
     }
-    // Codex 首轮事件往往还没读到模型名，用任务当前模型兜底，避免事件被计成 0 费用
-    const price = matchPrice(resolvedModel ?? delta.model, this.pricing())
+    // 优先用事件自身的模型（避免子代理/切模型被任务主模型覆盖），缺失时才用任务当前模型兜底
+    const effectiveModel = delta.model ?? resolvedModel
+    const price = matchPrice(effectiveModel, this.pricing())
     // 与任务主表口径一致：价目未核实时事件费用也记 0（界面不展示金额）
     const billable =
       (delta.tokensSource === 'native' || delta.tokensSource === 'bridge') && !price.pending
+    const hasUsage =
+      delta.inputTokens + delta.outputTokens + delta.cacheReadTokens + delta.cacheWriteTokens > 0
     if (delta.turnStart || delta.turnEnd) {
-      const hasUsage =
-        delta.inputTokens + delta.outputTokens + delta.cacheReadTokens + delta.cacheWriteTokens > 0
       this.turnOps.push({
         taskId,
         kind: delta.turnStart ? 'start' : 'end',
         // 同条消息既带用量又带 turnEnd 时，ended_at +1ms 避免半开区间 [started_at, ended_at) 漏计自身
         ts: delta.turnEnd && hasUsage ? delta.ts + 1 : delta.ts
       })
+    }
+    const costUsd = billable ? computeCost(delta, price.row, delta.ts, this.fxRate()) : 0
+    if (hasUsage && !delta.skipEventLog) {
+      if (!effectiveModel && costUsd === 0) {
+        this.zeroCostTasks.add(taskId)
+      } else if (effectiveModel && this.zeroCostTasks.has(taskId)) {
+        this.zeroCostTasks.delete(taskId)
+        this.pendingReprice.set(taskId, effectiveModel)
+      }
     }
     this.queue.push({
       taskId,
@@ -52,9 +66,10 @@ export class BatchWriter {
       cacheWriteTokens: delta.cacheWriteTokens,
       reasoningTokens: delta.reasoningTokens,
       // 分时计价：用事件自身时间判定高峰 / 非高峰
-      costUsd: billable ? computeCost(delta, price.row, delta.ts) : 0,
+      costUsd,
       dedupeKey: delta.dedupeKey,
-      model: delta.model
+      model: delta.model,
+      allowUpdate: delta.allowUpdate
     })
   }
 
@@ -127,11 +142,72 @@ export class BatchWriter {
         events = insertUsageEvents(db, pending)
         this.insertedTotal += events
       }
+      if (this.pendingReprice.size > 0) {
+        this.repriceZeroCostEvents(db)
+      }
       return { events, tasks: taskCount }
     } catch (error) {
       console.error('[writer] flush failed', error)
       return { events: 0, tasks: 0 }
     }
+  }
+
+  /** 模型首次确认后，把同一任务此前无模型、记成 0 费用的早期流水事件补算出来 */
+  private repriceZeroCostEvents(db: Database.Database): void {
+    const reprices = Array.from(this.pendingReprice.entries())
+    this.pendingReprice.clear()
+    const selectZero = db.prepare(
+      `SELECT id, ts, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens
+         FROM usage_events
+        WHERE task_id = ? AND cost_usd = 0 AND (model IS NULL OR model = '')`
+    )
+    const updateCost = db.prepare('UPDATE usage_events SET cost_usd = ?, model = ? WHERE id = ?')
+    const syncTask = db.prepare(
+      `UPDATE tasks
+          SET cost_usd = COALESCE((SELECT SUM(cost_usd) FROM usage_events WHERE task_id = tasks.id), 0),
+              cost_known = CASE
+                WHEN COALESCE((SELECT SUM(cost_usd) FROM usage_events WHERE task_id = tasks.id), 0) > 0
+                THEN 1 ELSE cost_known END
+        WHERE id = ?`
+    )
+    const pricingRows = this.pricing()
+    const fx = this.fxRate()
+    db.transaction(() => {
+      for (const [taskId, model] of reprices) {
+        const matched = matchPrice(model, pricingRows)
+        if (matched.pending || !matched.row) continue
+        const zeroRows = selectZero.all(taskId) as Array<{
+          id: number
+          ts: number
+          input_tokens: number
+          output_tokens: number
+          cache_read_tokens: number
+          cache_write_tokens: number
+          reasoning_tokens: number
+        }>
+        if (zeroRows.length === 0) continue
+        let changed = 0
+        for (const r of zeroRows) {
+          const value = computeCost(
+            {
+              inputTokens: r.input_tokens,
+              outputTokens: r.output_tokens,
+              cacheReadTokens: r.cache_read_tokens,
+              cacheWriteTokens: r.cache_write_tokens,
+              reasoningTokens: r.reasoning_tokens
+            },
+            matched.row,
+            r.ts,
+            fx
+          )
+          if (value > 0) {
+            updateCost.run(value, model, r.id)
+            changed += 1
+          }
+        }
+        if (changed > 0) syncTask.run(taskId)
+      }
+    })()
   }
 
   get pending(): number {

@@ -152,4 +152,27 @@ describe('PRICING_SEED 新增模型与前缀归一', () => {
     expect(matchPrice('hy4flash-free', PRICING_SEED).pending).toBe(true)
     expect(matchPrice('hy4free', PRICING_SEED).pending).toBe(true)
   })
+
+  it('版本号横杠归一命中 Claude 5.5/4.6 精确价目，不误伤 kimi-k3-1 与自定义 fxRate', () => {
+    const opus55 = matchPrice('claude-opus-5-5-medium', PRICING_SEED)
+    expect(opus55.row?.id).toBe('anthropic-opus-5.5')
+    expect(opus55.pending).toBe(false)
+
+    const opus46 = matchPrice('claude-opus-4-6-20260205', PRICING_SEED)
+    expect(opus46.row?.id).toBe('anthropic-opus-4.6')
+
+    // 显式横杠别名仍命中各自精确规则
+    expect(matchPrice('kimi-k3-1', PRICING_SEED).row?.id).toBe('moonshot-kimi-k3-1')
+
+    // 人民币模型按传入 fxRate 折算成美元，与界面展示往返无偏差
+    const glm = matchPrice('glm-5.3', PRICING_SEED)
+    expect(glm.row?.id).toBe('zhipu-glm-5.3')
+    const usdAt72 = computeCost(
+      { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 },
+      glm.row,
+      undefined,
+      7.2
+    )
+    expect(usdAt72 * 7.2).toBeCloseTo(8, 5)
+  })
 })

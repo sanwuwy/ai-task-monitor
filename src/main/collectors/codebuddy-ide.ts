@@ -175,10 +175,10 @@ export function parseCbIdeSnapshot(
     const total = num(usage.inputTokens)
     // 与 workbuddy-switch 一致：优先取**正值**，避免陈旧的 0 掩盖真实命中
     const cacheRead = positive(usage, ['cacheTokens', 'cacheReadInputTokens', 'cache_read_input_tokens'])
-    const miss = num(usage.cachedMissTokens)
-    const input = miss > 0 ? miss : Math.max(0, total - cacheRead)
-    const output = num(usage.outputTokens)
     const cacheWrite = num(usage.cachedWriteTokens)
+    const miss = num(usage.cachedMissTokens)
+    const input = miss > 0 ? miss : Math.max(0, total - cacheRead - cacheWrite)
+    const output = num(usage.outputTokens)
     if (input + output + cacheRead + cacheWrite === 0) continue
 
     // 实测有约 29% 的请求没有 startedAt：不能直接丢弃，否则用量凭空少一截。

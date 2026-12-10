@@ -291,10 +291,13 @@ describe('CodexAdapter 子代理归并与轮次边界隔离', () => {
     expect(tokenEvents.every((d) => d.externalSessionId === mainId)).toBe(true)
     expect(tokenEvents[0]).toMatchObject({
       model: 'gpt-5-mini',
+      keepTaskModel: true,
       inputTokens: 500,
       cacheReadTokens: 1000,
       outputTokens: 200
     })
+    expect(tokenEvents[1].keepTaskModel).toBe(false)
+    expect(tokenEvents[2].keepTaskModel).toBe(false)
 
     // 子代理不会推 model:... 事件去覆盖父任务主模型
     expect(deltas.some((d) => d.dedupeKey.startsWith('model:'))).toBe(false)
@@ -348,10 +351,50 @@ describe('CodexAdapter 子代理归并与轮次边界隔离', () => {
     expect(tokenEvents).toHaveLength(1)
     expect(tokenEvents[0]).toMatchObject({
       externalSessionId: mainId,
+      keepTaskModel: true,
       inputTokens: 400,
       cacheReadTokens: 800,
       outputTokens: 150
     })
+  })
+
+  it('total_token_usage 差分按文件 relPath 隔离，主会话与子代理互不串扰', () => {
+    const { deltas, feed } = makeAdapter()
+    const base = Date.now() - 10_000
+    const iso = (offsetMs: number) => new Date(base + offsetMs).toISOString()
+    const mainId = '01a25e18-5c31-7990-864c-854d6a53c499'
+    const mainRel = '2026/12/10/rollout-diff-main.jsonl'
+    const subRel = '2026/12/10/rollout-diff-sub.jsonl'
+
+    feed(mainRel, [
+      { timestamp: iso(0), type: 'session_meta', payload: { id: mainId, thread_source: 'user' } },
+      {
+        timestamp: iso(100),
+        type: 'event_msg',
+        payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 10_000, cached_input_tokens: 6_000, output_tokens: 500 } } }
+      }
+    ])
+    feed(subRel, [
+      { timestamp: iso(200), type: 'session_meta', payload: { id: 'sub-diff', parent_thread_id: mainId, thread_source: 'subagent' } },
+      {
+        timestamp: iso(300),
+        type: 'event_msg',
+        payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 2_000, cached_input_tokens: 1_000, output_tokens: 100 } } }
+      }
+    ])
+    feed(mainRel, [
+      {
+        timestamp: iso(400),
+        type: 'event_msg',
+        payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 11_500, cached_input_tokens: 7_000, output_tokens: 620 } } }
+      }
+    ])
+
+    const toks = deltas.filter((d) => d.inputTokens + d.outputTokens + d.cacheReadTokens > 0)
+    expect(toks).toHaveLength(3)
+    expect(toks[0]).toMatchObject({ inputTokens: 4_000, cacheReadTokens: 6_000, outputTokens: 500 })
+    expect(toks[1]).toMatchObject({ inputTokens: 1_000, cacheReadTokens: 1_000, outputTokens: 100 })
+    expect(toks[2]).toMatchObject({ inputTokens: 500, cacheReadTokens: 1_000, outputTokens: 120 })
   })
 })
 

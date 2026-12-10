@@ -207,7 +207,8 @@ export class ClaudeCodeAdapter extends BaseAdapter {
       cacheWriteTokens: cacheWrite,
       reasoningTokens: 0,
       tokensSource: 'native',
-      dedupeKey: `msg:${messageId}`
+      dedupeKey: `msg:${messageId}`,
+      allowUpdate: true
     })
   }
 
