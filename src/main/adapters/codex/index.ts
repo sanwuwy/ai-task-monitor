@@ -49,6 +49,8 @@ export class CodexAdapter extends BaseAdapter {
   private readonly totals = new Map<string, CodexTotals>()
   /** guardian_review 线程：内部审查，不计入任务 */
   private readonly skipped = new Set<string>()
+  /** 子代理文件集合（只归并 token，不触发父任务开轮/收口/元信息覆盖） */
+  private readonly subagents = new Set<string>()
   /** 文件 → 父线程 id（子代理归并用） */
   private readonly parents = new Map<string, string | null>()
 
@@ -263,6 +265,7 @@ export class CodexAdapter extends BaseAdapter {
     if (this.skipped.has(meta.relPath)) return
     const session = this.sessions.get(meta.relPath) ?? this.fallbackSession(meta.relPath)
     this.sessions.set(meta.relPath, session)
+    const isSubagent = this.subagents.has(meta.relPath)
 
     // 模型名可能出现在 session_meta / turn_context / compacted 等不同位置，
     // 且 session_meta 常常只给 model_provider（"openai"）而不给 model。
@@ -271,8 +274,9 @@ export class CodexAdapter extends BaseAdapter {
     if (foundModel && foundModel !== session.model) {
       const previous = session.model
       session.model = foundModel
-      // 已经建过任务时，把新模型同步过去（无用量事件，只更新元信息）
-      if (previous) {
+      // 已经建过任务时，把新模型同步过去（无用量事件，只更新元信息）；
+      // 子代理只更新自身 session.model 用于计价，不覆盖父任务主模型
+      if (previous && !isSubagent) {
         this.push({
           tool: this.id,
           externalSessionId: session.sessionId,
@@ -298,16 +302,15 @@ export class CodexAdapter extends BaseAdapter {
     // 用户消息 = 一轮的开始（与重建规则一致）：
     // Codex 的 task_started 只在新任务时发，一轮内追问不会重发，
     // 只靠它记录轮次会少算，因此这里显式按用户消息开轮。
-    if (type === 'response_item' && payload) {
+    // 子代理文件仅归并 token，不得触发父任务的轮次边界与结束信号。
+    if (!isSubagent && type === 'response_item' && payload) {
       const kind = typeof payload.type === 'string' ? payload.type : ''
       if (kind === 'message' && payload.role === 'user') {
         const blocks = Array.isArray(payload.content) ? payload.content : []
         const text = blocks
           .map((block) => (block && typeof block === 'object' ? String((block as Record<string, unknown>).text ?? '') : ''))
           .join('')
-        const injected =
-          !text || text.includes('environment_context') || text.includes('<user_instructions>')
-        if (!injected) {
+        if (!isInjectedCodexUserText(text)) {
           // 压缩 / 恢复的文件会把历史消息整段重放。这类行的 timestamp 很旧，
           // 用它开轮会产生一串「刚创建就是 0 用量」的假轮次；
           // 只把「最近 10 分钟内」的消息当作真实的新输入。
@@ -337,7 +340,7 @@ export class CodexAdapter extends BaseAdapter {
     }
 
     // Codex 自带的任务边界事件：task_started 是本轮开始，task_complete 是本轮结束
-    if (type === 'event_msg' && payload) {
+    if (!isSubagent && type === 'event_msg' && payload) {
       const kind = typeof payload.type === 'string' ? payload.type : ''
       if (kind === 'task_started' || kind === 'task_complete') {
         const ts = parseTs(obj.timestamp) ?? Date.now()
@@ -417,22 +420,45 @@ export class CodexAdapter extends BaseAdapter {
   }
 
   private handleSessionMeta(payload: Record<string, unknown>, meta: LineContext): void {
+    const info = inspectCodexSessionMeta(payload)
     // 守护审查（guardian_review）是 Codex 内部的安全判定线程，不属于用户任务，
     // 若纳入统计会让「实时任务」凭空多出几条。
-    const source = isRecord(payload.source) ? payload.source : null
-    const subagent = source && isRecord(source.subagent) ? source.subagent : null
-    const threadSource = str(payload.thread_source)
-    if (threadSource === 'guardian_review' || (subagent && str(subagent.other) === 'guardian')) {
+    if (info.isGuardian) {
       this.skipped.add(meta.relPath)
       return
     }
 
-    // 子代理归并到父线程，避免一次会话被拆成多条任务
-    const spawn = subagent && isRecord(subagent.thread_spawn) ? subagent.thread_spawn : null
-    const parentId = str(payload.parent_thread_id) ?? (spawn ? str(spawn.parent_thread_id) : undefined)
-    this.parents.set(meta.relPath, parentId ?? null)
+    // 子代理日志第 2 行会重放父会话的 session_meta（parent_thread_id 为空）：
+    // 绝不能覆盖已有 subagent/parent 标记，也不能向父任务重复 push meta 事件。
+    if (this.subagents.has(meta.relPath)) {
+      const existing = this.sessions.get(meta.relPath)
+      if (existing) {
+        if (!existing.cwd) existing.cwd = str(payload.cwd)
+        if (!existing.model) existing.model = str(payload.model)
+        if (!existing.provider) existing.provider = str(payload.model_provider)
+      }
+      return
+    }
 
-    const sessionId = parentId || str(payload.id) || sessionIdFromFile(meta.relPath)
+    if (info.isSubagent) {
+      this.subagents.add(meta.relPath)
+      this.parents.set(meta.relPath, info.parentId ?? null)
+      const sessionId = info.parentId || str(payload.id) || sessionIdFromFile(meta.relPath)
+      if (!sessionId) return
+      const cwd = str(payload.cwd)
+      this.sessions.set(meta.relPath, {
+        sessionId,
+        cwd,
+        model: str(payload.model),
+        provider: str(payload.model_provider)
+      })
+      return
+    }
+
+    // 主会话
+    this.parents.set(meta.relPath, null)
+
+    const sessionId = str(payload.id) || sessionIdFromFile(meta.relPath)
     if (!sessionId) return
     const cwd = str(payload.cwd)
     const metaInfo: SessionMeta = {
@@ -553,6 +579,39 @@ export class CodexAdapter extends BaseAdapter {
   private fallbackSession(relPath: string): SessionMeta {
     return { sessionId: sessionIdFromFile(relPath) ?? relPath }
   }
+}
+
+const CODEX_INJECTED_MARKERS = [
+  'environment_context',
+  '<user_instructions>',
+  '<subagent_notification>',
+  '<turn_aborted>',
+  '<permissions instructions>',
+  '<collaboration_mode>'
+]
+
+/** 判断 Codex 的 user 消息是否属于系统注入（不应算作用户新开一轮）；问答弹窗回复（<send_user_message_question_reply>）视为真实用户输入，独立开轮 */
+export function isInjectedCodexUserText(text: string): boolean {
+  if (!text || !text.trim()) return true
+  return CODEX_INJECTED_MARKERS.some((marker) => text.includes(marker))
+}
+
+/** 识别 Codex session_meta 的线程角色：guardian_review / subagent / 主会话 */
+export function inspectCodexSessionMeta(payload: Record<string, unknown>): {
+  isGuardian: boolean
+  isSubagent: boolean
+  parentId?: string
+} {
+  const source = isRecord(payload.source) ? payload.source : null
+  const subagent = source && isRecord(source.subagent) ? source.subagent : null
+  const threadSource = str(payload.thread_source)
+  const isGuardian =
+    threadSource === 'guardian_review' || Boolean(subagent && str(subagent.other) === 'guardian')
+  const spawn = subagent && isRecord(subagent.thread_spawn) ? subagent.thread_spawn : null
+  const parentId =
+    str(payload.parent_thread_id) ?? (spawn ? str(spawn.parent_thread_id) : undefined)
+  const isSubagent = !isGuardian && Boolean(parentId || threadSource === 'subagent' || subagent)
+  return { isGuardian, isSubagent, parentId }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

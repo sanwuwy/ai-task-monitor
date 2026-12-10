@@ -14,6 +14,7 @@ import {
   isIgnoredCodeBuddyJsonl
 } from '../adapters/codebuddy/parser'
 import { extractWorkBuddySpans } from '../adapters/workbuddy/parser'
+import { inspectCodexSessionMeta, isInjectedCodexUserText } from '../adapters/codex'
 
 /**
  * 轮次重建：从源数据还原「用户输入 → AI 完成」的边界。
@@ -31,7 +32,7 @@ import { extractWorkBuddySpans } from '../adapters/workbuddy/parser'
  * 读不到的会话回落到任务上保存的本轮边界，保证每个任务至少有一轮。
  */
 
-export const TURNS_VERSION = 46
+export const TURNS_VERSION = 48
 
 interface Span {
   tool: string
@@ -286,6 +287,11 @@ async function codexSpans(sessionIds: Set<string>): Promise<Span[]> {
     const sessionId = match[1]
     if (!sessionIds.has(sessionId)) continue
     const lines = await readJsonl(file)
+    const firstMeta = lines.find((l) => str(l.type) === 'session_meta')
+    if (firstMeta && firstMeta.payload && typeof firstMeta.payload === 'object') {
+      const info = inspectCodexSessionMeta(firstMeta.payload as Record<string, unknown>)
+      if (info.isGuardian || info.isSubagent) continue
+    }
     const bucket = bySession.get(sessionId) ?? { userStarts: [], taskStarts: [], ends: [] }
     bySession.set(sessionId, bucket)
 
@@ -305,7 +311,7 @@ async function codexSpans(sessionIds: Set<string>): Promise<Span[]> {
       const text = blocks
         .map((block) => (block && typeof block === 'object' ? str((block as Record<string, unknown>).text) : ''))
         .join('')
-      if (!text || text.includes('environment_context') || text.includes('<user_instructions>')) continue
+      if (isInjectedCodexUserText(text)) continue
       const ts = tsOf(line.timestamp)
       if (ts) bucket.userStarts.push(ts)
     }
@@ -502,8 +508,8 @@ export async function rebuildTaskTurns(db: Database.Database): Promise<{ spans: 
 
   const insert = db.prepare('INSERT INTO task_turns (task_id, started_at, ended_at) VALUES (?, ?, ?)')
   const touched = new Set<string>()
-  /** 每个任务已写入的最大轮次起点，用来补「当前这一轮」 */
-  const maxStart = new Map<string, number>()
+  /** 每个任务已写入的最新一轮边界，用来判断是否需要补「当前这一轮」 */
+  const latestSpan = new Map<string, { start: number; end: number | null }>()
   let rows = 0
   db.transaction(() => {
     db.prepare('DELETE FROM task_turns').run()
@@ -525,7 +531,7 @@ export async function rebuildTaskTurns(db: Database.Database): Promise<{ spans: 
         }
         insert.run(target.id, span.start, span.end ?? null)
         touched.add(target.id)
-        maxStart.set(target.id, Math.max(maxStart.get(target.id) ?? 0, span.start))
+        latestSpan.set(target.id, { start: span.start, end: span.end ?? null })
         rows += 1
       }
     }
@@ -534,14 +540,15 @@ export async function rebuildTaskTurns(db: Database.Database): Promise<{ spans: 
     for (const task of tasks) {
       if (touched.has(task.id)) continue
       insert.run(task.id, task.turn_started_at ?? task.started_at, task.turn_ended_at ?? null)
-      maxStart.set(task.id, task.turn_started_at ?? task.started_at)
       rows += 1
     }
-    // 源日志还没落盘的「当前这一轮」：任务行上已经有比所有源轮次更新的起点，
-    // 补一条，否则抽屉里上面显示本轮、下面轮次列表却没有这一条。
+    // 源日志还没落盘的「当前这一轮」：只有当最后一轮已闭合且任务上的起点
+    // 严格晚于最后一轮结束时间时才补一条，防止被旧子代理污染的 turn_started_at 再次入表。
     for (const task of tasks) {
+      const latest = latestSpan.get(task.id)
+      if (!latest) continue
       const currentStart = task.turn_started_at ?? task.started_at
-      if (currentStart <= (maxStart.get(task.id) ?? 0)) continue
+      if (!shouldAppendCurrentTurn(latest, currentStart)) continue
       insert.run(task.id, currentStart, task.turn_ended_at ?? null)
       rows += 1
     }
@@ -560,4 +567,16 @@ UPDATE tasks
 `)
 
   return { spans: spans.length, rows }
+}
+
+/**
+ * 判断任务行上的 turn_started_at 是否代表「源日志尚未落盘的新一轮」：
+ * 只有当重建得到的最新一轮已闭合，且 currentStart 严格晚于其 start 与 end 时才补入。
+ */
+export function shouldAppendCurrentTurn(
+  latest: { start: number; end: number | null },
+  currentStart: number
+): boolean {
+  if (latest.end === null) return false
+  return currentStart > latest.start && currentStart > latest.end
 }
