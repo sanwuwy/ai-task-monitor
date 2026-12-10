@@ -53,6 +53,8 @@ export class CodexAdapter extends BaseAdapter {
   private readonly subagents = new Set<string>()
   /** 文件 → 父线程 id（子代理归并用） */
   private readonly parents = new Map<string, string | null>()
+  /** 正在运行中的主会话 id（收到 task_started / 新鲜用户输入加入，收到 task_complete / turn_aborted 移除） */
+  private readonly activeMainSessions = new Set<string>()
 
   async detect(): Promise<DetectResult> {
     const spec = TOOL_PATHS.codex()
@@ -294,15 +296,13 @@ export class CodexAdapter extends BaseAdapter {
       }
     }
 
-    // 文件此刻仍在被写入 = 该会话正在工作。这是运行时 IO 观测，
-    // 不解析日志内容，也不改变 token/费用口径。
-    this.markIo(session, meta)
-
-
     // 用户消息 = 一轮的开始（与重建规则一致）：
     // Codex 的 task_started 只在新任务时发，一轮内追问不会重发，
     // 只靠它记录轮次会少算，因此这里显式按用户消息开轮。
     // 子代理文件仅归并 token，不得触发父任务的轮次边界与结束信号。
+    const eventKind = type === 'event_msg' && payload && typeof payload.type === 'string' ? payload.type : ''
+    const isMainTerminalEvent = !isSubagent && (eventKind === 'task_complete' || eventKind === 'turn_aborted')
+
     if (!isSubagent && type === 'response_item' && payload) {
       const kind = typeof payload.type === 'string' ? payload.type : ''
       if (kind === 'message' && payload.role === 'user') {
@@ -316,34 +316,46 @@ export class CodexAdapter extends BaseAdapter {
           // 只把「最近 10 分钟内」的消息当作真实的新输入。
           const parsed = parseTs(obj.timestamp)
           const fresh = parsed && Date.now() - parsed < 10 * 60_000
-          if (!fresh) return
-          const ts = parsed
-          this.push({
-            tool: this.id,
-            externalSessionId: session.sessionId,
-            ts,
-            title: this.titleFor(session),
-            workspace: session.cwd,
-            project: this.projectFor(session),
-            model: session.model,
-            authoritativeTitle: true,
-            tokensSource: 'unavailable',
-            skipEventLog: true,
-            turnStart: true,
-            allowCreate: true,
-            keepSession: true,
-            dedupeKey: `turn:user:${ts}`,
-            ...emptyUsage()
-          })
+          if (fresh) {
+            const ts = parsed
+            if (Date.now() - meta.mtimeMs <= 180_000) {
+              this.activeMainSessions.add(session.sessionId)
+            }
+            this.push({
+              tool: this.id,
+              externalSessionId: session.sessionId,
+              ts,
+              title: this.titleFor(session),
+              workspace: session.cwd,
+              project: this.projectFor(session),
+              model: session.model,
+              authoritativeTitle: true,
+              tokensSource: 'unavailable',
+              skipEventLog: true,
+              turnStart: true,
+              allowCreate: true,
+              keepSession: true,
+              dedupeKey: `turn:user:${ts}`,
+              ...emptyUsage()
+            })
+          }
         }
       }
     }
 
     // Codex 自带的任务边界事件：task_started 是本轮开始，task_complete 是本轮结束
     if (!isSubagent && type === 'event_msg' && payload) {
-      const kind = typeof payload.type === 'string' ? payload.type : ''
-      if (kind === 'task_started' || kind === 'task_complete') {
+      if (eventKind === 'turn_aborted') {
+        this.activeMainSessions.delete(session.sessionId)
+      } else if (eventKind === 'task_started' || eventKind === 'task_complete') {
         const ts = parseTs(obj.timestamp) ?? Date.now()
+        if (eventKind === 'task_started') {
+          if (Date.now() - ts <= 180_000 && Date.now() - meta.mtimeMs <= 180_000) {
+            this.activeMainSessions.add(session.sessionId)
+          }
+        } else {
+          this.activeMainSessions.delete(session.sessionId)
+        }
         this.push({
           tool: this.id,
           externalSessionId: session.sessionId,
@@ -360,17 +372,24 @@ export class CodexAdapter extends BaseAdapter {
           // 轮次起点只认用户消息（重建时统一处理）：task_started 在续写/恢复的分段里
           // 也会发，用它开新轮会比软件里多出一轮
           turnStart: false,
-          turnEnd: kind === 'task_complete',
-          forceActive: kind === 'task_started',
+          turnEnd: eventKind === 'task_complete',
+          forceActive: eventKind === 'task_started',
           // 新会话的首个 task_started 必须立刻建任务，否则实时任务里看不到
-          allowCreate: kind === 'task_started',
+          allowCreate: eventKind === 'task_started',
           // 回合结束即任务结束：Codex 桌面端显示"对话执行完成"时，
           // 这一轮就是终点，不应再挂 30 分钟「静默」
-          endSignal: kind === 'task_complete',
-          dedupeKey: `turn:${kind}:${ts}`,
+          endSignal: eventKind === 'task_complete',
+          dedupeKey: `turn:${eventKind}:${ts}`,
           ...emptyUsage()
         })
       }
+    }
+
+    // 文件此刻仍在被写入 = 该会话正在工作。这是运行时 IO 观测，
+    // 不解析日志内容，也不改变 token/费用口径。
+    // 子代理仅当父会话明确处于运行中时才维持父任务活跃，避免复活已结束任务或独立拉起无终态父任务。
+    if (!isMainTerminalEvent && (!isSubagent || this.activeMainSessions.has(session.sessionId))) {
+      this.markIo(session, meta)
     }
 
     if (type === 'event_msg' && payload && payload.type === 'token_count') {

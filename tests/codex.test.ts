@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { StateSignal, UsageDelta } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/defaults'
 import {
@@ -8,7 +11,21 @@ import {
 } from '../src/main/adapters/codex'
 import type { AdapterContext } from '../src/main/adapters/base'
 import type { LineContext } from '../src/main/collectors/jsonl-tailer'
-import { shouldAppendCurrentTurn } from '../src/main/core/turn-backfill'
+import {
+  forEachJsonlLine,
+  scanCodexRolloutFile,
+  shouldAppendCurrentTurn
+} from '../src/main/core/turn-backfill'
+
+const tempDirs: string[] = []
+
+afterEach(async () => {
+  vi.useRealTimers()
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    await rm(dir, { recursive: true, force: true })
+  }
+})
 
 type CodexAdapterTestAccess = {
   ctx: AdapterContext
@@ -256,6 +273,163 @@ describe('CodexAdapter 子代理归并与轮次边界隔离', () => {
     expect(deltas.some((d) => d.dedupeKey.startsWith('model:'))).toBe(false)
     // 子代理不会推 meta:... 事件
     expect(deltas.filter((d) => d.dedupeKey.startsWith('meta:'))).toHaveLength(1)
+  })
+})
+
+describe('CodexAdapter 子代理 IO 信号约束', () => {
+  it('仅当父会话活跃时子代理才发送 io 信号，主会话结束或未激活时禁止发送', () => {
+    vi.useFakeTimers()
+    const start = Date.UTC(2026, 11, 10, 12, 0, 0)
+    vi.setSystemTime(start)
+
+    const { signals, feed } = makeAdapter()
+    const mainId = '01a25dd1-0000-0000-0000-000000000001'
+    const orphanParentId = '01a25dd1-0000-0000-0000-000000000002'
+    const mainRel = '2026/12/10/rollout-main.jsonl'
+    const subRel = '2026/12/10/rollout-sub-1.jsonl'
+    const orphanSubRel = '2026/12/10/rollout-sub-orphan.jsonl'
+
+    // 1) 未激活的父会话：单独收到子代理写入不得触发 io 信号
+    feed(
+      orphanSubRel,
+      [
+        {
+          timestamp: new Date(start).toISOString(),
+          type: 'session_meta',
+          payload: { id: 'sub-orphan', parent_thread_id: orphanParentId, thread_source: 'subagent' }
+        },
+        { timestamp: new Date(start + 1000).toISOString(), type: 'event_msg', payload: { type: 'task_started' } }
+      ],
+      start
+    )
+    expect(signals).toHaveLength(0)
+
+    // 2) 主会话激活期间：子代理写盘可发送 io 维持父任务活跃
+    feed(
+      mainRel,
+      [
+        {
+          timestamp: new Date(start).toISOString(),
+          type: 'session_meta',
+          payload: { id: mainId, cwd: '/repo/demo', thread_source: 'user' }
+        },
+        { timestamp: new Date(start + 100).toISOString(), type: 'event_msg', payload: { type: 'task_started' } }
+      ],
+      start
+    )
+    feed(
+      subRel,
+      [
+        {
+          timestamp: new Date(start + 200).toISOString(),
+          type: 'session_meta',
+          payload: { id: 'sub-active', parent_thread_id: mainId, thread_source: 'subagent' }
+        },
+        { timestamp: new Date(start + 300).toISOString(), type: 'event_msg', payload: { type: 'agent_message' } }
+      ],
+      start
+    )
+    expect(signals.filter((s) => s.sessionId === mainId)).toHaveLength(2)
+
+    // 3) 主会话结束后（推进 60s 避开 30s io 桶）：task_complete 本行与之后子代理写入都不再发送 io
+    vi.setSystemTime(start + 60_000)
+    feed(
+      mainRel,
+      [{ timestamp: new Date(start + 60_000).toISOString(), type: 'event_msg', payload: { type: 'task_complete' } }],
+      start + 60_000
+    )
+    feed(
+      subRel,
+      [{ timestamp: new Date(start + 60_500).toISOString(), type: 'event_msg', payload: { type: 'agent_message' } }],
+      start + 60_500
+    )
+    expect(signals.filter((s) => s.sessionId === mainId)).toHaveLength(2)
+  })
+})
+
+describe('turn-backfill 流式扫描与超大行跳过', () => {
+  it('forEachJsonlLine 跳过超长单行后继续提取后续有效行，不 OOM', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'atm-backfill-'))
+    tempDirs.push(dir)
+    const file = join(dir, 'huge.jsonl')
+    const oversized = JSON.stringify({ type: 'compacted', pad: 'z'.repeat(400) })
+    await writeFile(file, `{"n":1}\n${oversized}\n{"n":2}\n`, 'utf8')
+
+    const seen: string[] = []
+    await forEachJsonlLine(
+      file,
+      (line) => {
+        seen.push(line)
+      },
+      128
+    )
+    expect(seen).toEqual(['{"n":1}', '{"n":2}'])
+  })
+
+  it('scanCodexRolloutFile 跳过超长 compacted 并准确提取主会话历史轮次，子代理提前中止', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'atm-codex-scan-'))
+    tempDirs.push(dir)
+
+    const mainFile = join(dir, 'rollout-2026-12-10T10-00-00-01a25dd1-39e0-7b73-9b42-367ad74245a7.jsonl')
+    const t0 = Date.UTC(2026, 11, 10, 2, 0, 0)
+    const iso = (ms: number) => new Date(t0 + ms).toISOString()
+    const oversizedCompacted = JSON.stringify({
+      timestamp: iso(5_000),
+      type: 'compacted',
+      payload: { summary: 'x'.repeat(500) }
+    })
+
+    await writeFile(
+      mainFile,
+      [
+        JSON.stringify({ timestamp: iso(0), type: 'session_meta', payload: { id: 'main-id', thread_source: 'user' } }),
+        JSON.stringify({ timestamp: iso(100), type: 'event_msg', payload: { type: 'task_started' } }),
+        JSON.stringify({
+          timestamp: iso(200),
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '旧时段输入1' }] }
+        }),
+        oversizedCompacted,
+        JSON.stringify({ timestamp: iso(10_000), type: 'event_msg', payload: { type: 'task_complete' } }),
+        JSON.stringify({
+          timestamp: iso(20_000),
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '<send_user_message_question_reply>B</send_user_message_question_reply>' }]
+          }
+        })
+      ].join('\n') + '\n',
+      'utf8'
+    )
+
+    const scanned = await scanCodexRolloutFile(mainFile, 256)
+    expect(scanned.skipped).toBe(false)
+    expect(scanned.userStarts).toEqual([t0 + 200, t0 + 20_000])
+    expect(scanned.taskStarts).toEqual([t0 + 100])
+    expect(scanned.ends).toEqual([t0 + 10_000])
+
+    const subFile = join(dir, 'rollout-sub.jsonl')
+    await writeFile(
+      subFile,
+      [
+        JSON.stringify({
+          timestamp: iso(0),
+          type: 'session_meta',
+          payload: { id: 'sub-id', parent_thread_id: 'main-id', thread_source: 'subagent' }
+        }),
+        JSON.stringify({
+          timestamp: iso(500),
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '子代理重放输入' }] }
+        })
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    const subScanned = await scanCodexRolloutFile(subFile, 256)
+    expect(subScanned.skipped).toBe(true)
+    expect(subScanned.userStarts).toEqual([])
   })
 })
 

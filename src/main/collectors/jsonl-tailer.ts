@@ -157,14 +157,26 @@ export class JsonlTailer {
         guard += 1
         const end = Math.min(stat.size, cursor + this.options.maxBytesPerRead)
         const buffer = await this.readRange(filePath, cursor, end)
+        if (buffer.length === 0) break
         const consumed = this.consume(buffer, cursor, {
           filePath,
           relPath,
           mtimeMs: stat.mtimeMs
         })
+        if (consumed === 0 && end < stat.size) {
+          // 读满一块仍无换行符且后面还有数据：遇到超长单行（如 Codex compacted / 大工具输出），
+          // 向前扫描至下一个 0x0a 直接跳过并推进游标，避免游标永久卡死。
+          const nextOffset = await this.findNextNewline(filePath, end, stat.size)
+          if (nextOffset === null) break
+          console.warn('[tailer] skipped oversized line', basename(filePath), `${nextOffset - cursor}B`)
+          cursor = nextOffset
+          this.options.cursors.set(filePath, cursor, inode, stat.mtimeMs)
+          continue
+        }
         cursor += consumed
         this.options.cursors.set(filePath, cursor, inode, stat.mtimeMs)
-        if (consumed < buffer.length) break
+        if (consumed === 0) break
+        if (consumed < buffer.length && end >= stat.size) break
       }
     } catch (error) {
       this.options.onError?.(error, filePath)
@@ -178,11 +190,30 @@ export class JsonlTailer {
     const buffer = Buffer.allocUnsafe(length)
     const handle = await fsp.open(filePath, 'r')
     try {
-      await handle.read(buffer, 0, length, start)
+      const { bytesRead } = await handle.read(buffer, 0, length, start)
+      return bytesRead === length ? buffer : buffer.subarray(0, bytesRead)
     } finally {
       await handle.close()
     }
-    return buffer
+  }
+
+  private async findNextNewline(filePath: string, start: number, fileSize: number): Promise<number | null> {
+    const chunk = Buffer.allocUnsafe(Math.max(1024, Math.min(this.options.maxBytesPerRead, 1024 * 1024)))
+    const handle = await fsp.open(filePath, 'r')
+    try {
+      let pos = start
+      while (pos < fileSize) {
+        const len = Math.min(chunk.length, fileSize - pos)
+        const { bytesRead } = await handle.read(chunk, 0, len, pos)
+        if (bytesRead <= 0) return null
+        const idx = chunk.subarray(0, bytesRead).indexOf(0x0a)
+        if (idx !== -1) return pos + idx + 1
+        pos += bytesRead
+      }
+      return null
+    } finally {
+      await handle.close()
+    }
   }
 
   /** 只消费完整行，返回已消费的字节数 */

@@ -1,6 +1,5 @@
 import { promises as fsp } from 'node:fs'
 import { createReadStream } from 'node:fs'
-import { createInterface } from 'node:readline'
 import { basename, dirname, join } from 'node:path'
 import type Database from 'better-sqlite3'
 import { appSupportDir, homePath } from '../collectors/paths'
@@ -32,7 +31,9 @@ import { inspectCodexSessionMeta, isInjectedCodexUserText } from '../adapters/co
  * 读不到的会话回落到任务上保存的本轮边界，保证每个任务至少有一轮。
  */
 
-export const TURNS_VERSION = 48
+export const TURNS_VERSION = 49
+
+const DEFAULT_MAX_LINE_BYTES = 8 * 1024 * 1024
 
 interface Span {
   tool: string
@@ -66,36 +67,92 @@ async function walkFiles(root: string, depth: number): Promise<string[]> {
   return out
 }
 
+/**
+ * 按字节流逐行扫描 JSONL：
+ * - 单行超过 maxLineBytes（如 Codex compacted / 大工具输出）直接流式丢弃至下一个 0x0a，防止 V8 OOM
+ * - 回调返回 false 时立刻 destroy 流提前中止扫描
+ */
+export async function forEachJsonlLine(
+  path: string,
+  onLine: (line: string) => boolean | void,
+  maxLineBytes = DEFAULT_MAX_LINE_BYTES
+): Promise<void> {
+  const stream = createReadStream(path, { highWaterMark: 256 * 1024 })
+  let parts: Buffer[] = []
+  let partBytes = 0
+  let discarding = false
+  let aborted = false
+
+  const emitLine = (raw: string): boolean => {
+    const trimmed = raw.trim()
+    if (!trimmed) return true
+    if (onLine(trimmed) === false) {
+      aborted = true
+      stream.destroy()
+      return false
+    }
+    return true
+  }
+
+  try {
+    for await (const rawChunk of stream) {
+      if (aborted) break
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk)
+      let start = 0
+      while (start < chunk.length) {
+        const nl = chunk.indexOf(0x0a, start)
+        if (nl === -1) {
+          if (!discarding) {
+            const seg = chunk.subarray(start)
+            if (partBytes + seg.length > maxLineBytes) {
+              discarding = true
+              parts = []
+              partBytes = 0
+            } else {
+              parts.push(Buffer.from(seg))
+              partBytes += seg.length
+            }
+          }
+          break
+        }
+        if (!discarding) {
+          const seg = chunk.subarray(start, nl)
+          if (partBytes + seg.length <= maxLineBytes) {
+            const text =
+              parts.length === 0
+                ? seg.toString('utf8')
+                : Buffer.concat([...parts, seg], partBytes + seg.length).toString('utf8')
+            if (!emitLine(text)) break
+          }
+        }
+        parts = []
+        partBytes = 0
+        discarding = false
+        start = nl + 1
+      }
+      if (aborted) break
+    }
+    if (!aborted && !discarding && partBytes > 0) {
+      const text = Buffer.concat(parts, partBytes).toString('utf8')
+      emitLine(text)
+    }
+  } catch {
+    // 坏文件 / 无权限 / 提前中止均视为容错跳过
+  } finally {
+    stream.destroy()
+  }
+}
+
 async function readJsonl(path: string): Promise<Array<Record<string, unknown>>> {
   const out: Array<Record<string, unknown>> = []
-  const push = (text: string): void => {
-    const trimmed = text.trim()
-    if (!trimmed) return
+  await forEachJsonlLine(path, (trimmed) => {
     try {
       const parsed = JSON.parse(trimmed) as unknown
       if (parsed && typeof parsed === 'object') out.push(parsed as Record<string, unknown>)
     } catch {
       // 半行 / 坏行跳过
     }
-  }
-
-  try {
-    const stat = await fsp.stat(path)
-    // 超大日志（Codex 长会话可达 400MB+）必须流式读取：
-    // 整份读入会 OOM，直接跳过又会丢掉整段轮次（只剩兜底 1 轮）
-    if (stat.size > 32 * 1024 * 1024) {
-      const rl = createInterface({
-        input: createReadStream(path, { encoding: 'utf8' }),
-        crlfDelay: Infinity
-      })
-      for await (const line of rl) push(line)
-      return out
-    }
-    const raw = await fsp.readFile(path, 'utf8')
-    for (const line of raw.split('\n')) push(line)
-  } catch {
-    return out
-  }
+  })
   return out
 }
 
@@ -272,6 +329,86 @@ async function dshSpans(): Promise<Span[]> {
   return spans
 }
 
+export interface CodexRolloutScanResult {
+  skipped: boolean
+  userStarts: number[]
+  taskStarts: number[]
+  ends: number[]
+}
+
+/**
+ * 流式扫描单个 Codex rollout 文件：
+ * - 字符串预筛跳过 compacted / token_count / 大工具输出等非关键行，绝不把大对象塞进内存
+ * - 识别到 guardian / subagent 的首条 session_meta 立刻中止扫描
+ */
+export async function scanCodexRolloutFile(
+  file: string,
+  maxLineBytes = DEFAULT_MAX_LINE_BYTES
+): Promise<CodexRolloutScanResult> {
+  let checkedMeta = false
+  let skipped = false
+  const userStarts: number[] = []
+  const taskStarts: number[] = []
+  const ends: number[] = []
+
+  await forEachJsonlLine(
+    file,
+    (raw) => {
+      const maybeMeta = !checkedMeta && raw.includes('"session_meta"')
+      const maybeBoundary = raw.includes('"task_started"') || raw.includes('"task_complete"')
+      const maybeUser = raw.includes('"response_item"') && raw.includes('"user"')
+      if (!maybeMeta && !maybeBoundary && !maybeUser) return
+
+      let line: Record<string, unknown>
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        if (!parsed || typeof parsed !== 'object') return
+        line = parsed as Record<string, unknown>
+      } catch {
+        return
+      }
+
+      const lineType = str(line.type)
+      const payload = line.payload
+      if (!payload || typeof payload !== 'object') return
+      const record = payload as Record<string, unknown>
+
+      if (lineType === 'session_meta') {
+        if (!checkedMeta) {
+          checkedMeta = true
+          const info = inspectCodexSessionMeta(record)
+          if (info.isGuardian || info.isSubagent) {
+            skipped = true
+            return false
+          }
+        }
+        return
+      }
+
+      const kind = str(record.type)
+      if (lineType === 'event_msg' && (kind === 'task_started' || kind === 'task_complete')) {
+        const ts = tsOf(line.timestamp)
+        if (ts) (kind === 'task_started' ? taskStarts : ends).push(ts)
+        return
+      }
+
+      if (lineType !== 'response_item' || kind !== 'message') return
+      if (str(record.role) !== 'user') return
+      const blocks = Array.isArray(record.content) ? record.content : []
+      const text = blocks
+        .map((block) => (block && typeof block === 'object' ? str((block as Record<string, unknown>).text) : ''))
+        .join('')
+      if (isInjectedCodexUserText(text)) return
+      const ts = tsOf(line.timestamp)
+      if (ts) userStarts.push(ts)
+      return
+    },
+    maxLineBytes
+  )
+
+  return { skipped, userStarts, taskStarts, ends }
+}
+
 async function codexSpans(sessionIds: Set<string>): Promise<Span[]> {
   const root = join(homePath('.codex'), 'sessions')
   const files = (await walkFiles(root, 5)).filter((file) => file.endsWith('.jsonl'))
@@ -286,35 +423,13 @@ async function codexSpans(sessionIds: Set<string>): Promise<Span[]> {
     if (!match) continue
     const sessionId = match[1]
     if (!sessionIds.has(sessionId)) continue
-    const lines = await readJsonl(file)
-    const firstMeta = lines.find((l) => str(l.type) === 'session_meta')
-    if (firstMeta && firstMeta.payload && typeof firstMeta.payload === 'object') {
-      const info = inspectCodexSessionMeta(firstMeta.payload as Record<string, unknown>)
-      if (info.isGuardian || info.isSubagent) continue
-    }
+    const scanned = await scanCodexRolloutFile(file)
+    if (scanned.skipped) continue
     const bucket = bySession.get(sessionId) ?? { userStarts: [], taskStarts: [], ends: [] }
     bySession.set(sessionId, bucket)
-
-    for (const line of lines) {
-      const payload = line.payload
-      if (!payload || typeof payload !== 'object') continue
-      const record = payload as Record<string, unknown>
-      const kind = str(record.type)
-      if (str(line.type) === 'event_msg' && (kind === 'task_started' || kind === 'task_complete')) {
-        const ts = tsOf(line.timestamp)
-        if (ts) (kind === 'task_started' ? bucket.taskStarts : bucket.ends).push(ts)
-        continue
-      }
-      if (str(line.type) !== 'response_item' || kind !== 'message') continue
-      if (str(record.role) !== 'user') continue
-      const blocks = Array.isArray(record.content) ? record.content : []
-      const text = blocks
-        .map((block) => (block && typeof block === 'object' ? str((block as Record<string, unknown>).text) : ''))
-        .join('')
-      if (isInjectedCodexUserText(text)) continue
-      const ts = tsOf(line.timestamp)
-      if (ts) bucket.userStarts.push(ts)
-    }
+    bucket.userStarts.push(...scanned.userStarts)
+    bucket.taskStarts.push(...scanned.taskStarts)
+    bucket.ends.push(...scanned.ends)
   }
 
   const spans: Span[] = []
@@ -356,13 +471,21 @@ async function claudeSpans(sessionIds: Set<string>): Promise<Span[]> {
   for (const file of files) {
     const sessionId = basename(file, '.jsonl')
     if (!sessionIds.has(sessionId)) continue
-    const lines = await readJsonl(file)
     const starts: number[] = []
     let last = 0
-    for (const line of lines) {
+    await forEachJsonlLine(file, (raw) => {
+      if (!raw.includes('"timestamp"') && !raw.includes('"user"')) return
+      let line: Record<string, unknown>
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        if (!parsed || typeof parsed !== 'object') return
+        line = parsed as Record<string, unknown>
+      } catch {
+        return
+      }
       const ts = tsOf(line.timestamp)
       if (ts) last = Math.max(last, ts)
-      if (str(line.type) !== 'user' || !ts) continue
+      if (str(line.type) !== 'user' || !ts) return
       // 工具调用结果也是 role=user，必须排除 —— 否则一轮会被拆成十几次
       const message = line.message
       const content = message && typeof message === 'object'
@@ -371,9 +494,9 @@ async function claudeSpans(sessionIds: Set<string>): Promise<Span[]> {
       const isToolResult =
         Array.isArray(content) &&
         content.some((block) => block && typeof block === 'object' && str((block as Record<string, unknown>).type) === 'tool_result')
-      if (isToolResult || line.isMeta === true) continue
+      if (isToolResult || line.isMeta === true) return
       starts.push(ts)
-    }
+    })
     spans.push(...fromStarts(starts, last || null, 'claude-code', sessionId))
   }
   return spans
