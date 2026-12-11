@@ -343,12 +343,11 @@ export class CodexAdapter extends BaseAdapter {
       }
     }
 
-    // Codex 自带的任务边界事件：task_started 是本轮开始，task_complete 是本轮结束
+    // Codex 自带的任务边界事件：task_started 是本轮开始，task_complete / turn_aborted 是本轮结束（完成或手动中断）
     if (!isSubagent && type === 'event_msg' && payload) {
-      if (eventKind === 'turn_aborted') {
-        this.activeMainSessions.delete(session.sessionId)
-      } else if (eventKind === 'task_started' || eventKind === 'task_complete') {
+      if (eventKind === 'task_started' || eventKind === 'task_complete' || eventKind === 'turn_aborted') {
         const ts = parseTs(obj.timestamp) ?? Date.now()
+        const isTerminal = eventKind === 'task_complete' || eventKind === 'turn_aborted'
         if (eventKind === 'task_started') {
           if (Date.now() - ts <= 180_000 && Date.now() - meta.mtimeMs <= 180_000) {
             this.activeMainSessions.add(session.sessionId)
@@ -372,13 +371,12 @@ export class CodexAdapter extends BaseAdapter {
           // 轮次起点只认用户消息（重建时统一处理）：task_started 在续写/恢复的分段里
           // 也会发，用它开新轮会比软件里多出一轮
           turnStart: false,
-          turnEnd: eventKind === 'task_complete',
+          turnEnd: isTerminal,
           forceActive: eventKind === 'task_started',
           // 新会话的首个 task_started 必须立刻建任务，否则实时任务里看不到
           allowCreate: eventKind === 'task_started',
-          // 回合结束即任务结束：Codex 桌面端显示"对话执行完成"时，
-          // 这一轮就是终点，不应再挂 30 分钟「静默」
-          endSignal: eventKind === 'task_complete',
+          // 回合结束或手动终止即任务结束，不应再挂 30 分钟「静默」
+          endSignal: isTerminal,
           dedupeKey: `turn:${eventKind}:${ts}`,
           ...emptyUsage()
         })

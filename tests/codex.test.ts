@@ -467,6 +467,67 @@ describe('CodexAdapter 子代理 IO 信号约束', () => {
     )
     expect(signals.filter((s) => s.sessionId === mainId)).toHaveLength(2)
   })
+
+  it('主会话收到 turn_aborted 时立即发出 turnEnd 与 endSignal 并清除活跃态，子代理 turn_aborted 不触发', () => {
+    vi.useFakeTimers()
+    const start = Date.UTC(2026, 11, 10, 12, 0, 0)
+    vi.setSystemTime(start)
+
+    const { deltas, signals, feed } = makeAdapter()
+    const mainId = '01a25dd1-0000-0000-0000-000000000088'
+    const mainRel = '2026/12/10/rollout-abort-main.jsonl'
+    const subRel = '2026/12/10/rollout-abort-sub.jsonl'
+
+    feed(
+      mainRel,
+      [
+        {
+          timestamp: new Date(start).toISOString(),
+          type: 'session_meta',
+          payload: { id: mainId, cwd: '/repo/demo', thread_source: 'user' }
+        },
+        { timestamp: new Date(start + 100).toISOString(), type: 'event_msg', payload: { type: 'task_started' } }
+      ],
+      start
+    )
+    feed(
+      subRel,
+      [
+        {
+          timestamp: new Date(start + 200).toISOString(),
+          type: 'session_meta',
+          payload: { id: 'sub-abort', parent_thread_id: mainId, thread_source: 'subagent' }
+        },
+        { timestamp: new Date(start + 300).toISOString(), type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted' } }
+      ],
+      start
+    )
+    expect(deltas.filter((d) => d.endSignal)).toHaveLength(0)
+
+    vi.setSystemTime(start + 60_000)
+    feed(
+      mainRel,
+      [{ timestamp: new Date(start + 60_000).toISOString(), type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted' } }],
+      start + 60_000
+    )
+    expect(deltas.filter((d) => d.endSignal)).toHaveLength(1)
+    expect(deltas.find((d) => d.endSignal)).toMatchObject({
+      externalSessionId: mainId,
+      ts: start + 60_000,
+      turnEnd: true,
+      endSignal: true,
+      dedupeKey: `turn:turn_aborted:${start + 60_000}`
+    })
+
+    // 主会话被中断后，后续子代理写入不再发送 io(active) 信号
+    const beforeSignals = signals.filter((s) => s.sessionId === mainId).length
+    feed(
+      subRel,
+      [{ timestamp: new Date(start + 60_500).toISOString(), type: 'event_msg', payload: { type: 'agent_message' } }],
+      start + 60_500
+    )
+    expect(signals.filter((s) => s.sessionId === mainId)).toHaveLength(beforeSignals)
+  })
 })
 
 describe('turn-backfill 流式扫描与超大行跳过', () => {
@@ -521,7 +582,8 @@ describe('turn-backfill 流式扫描与超大行跳过', () => {
             role: 'user',
             content: [{ type: 'input_text', text: '<send_user_message_question_reply>B</send_user_message_question_reply>' }]
           }
-        })
+        }),
+        JSON.stringify({ timestamp: iso(25_000), type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted' } })
       ].join('\n') + '\n',
       'utf8'
     )
@@ -530,7 +592,7 @@ describe('turn-backfill 流式扫描与超大行跳过', () => {
     expect(scanned.skipped).toBe(false)
     expect(scanned.userStarts).toEqual([t0 + 200, t0 + 20_000])
     expect(scanned.taskStarts).toEqual([t0 + 100])
-    expect(scanned.ends).toEqual([t0 + 10_000])
+    expect(scanned.ends).toEqual([t0 + 10_000, t0 + 25_000])
 
     const subFile = join(dir, 'rollout-sub.jsonl')
     await writeFile(

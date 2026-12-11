@@ -31,7 +31,7 @@ import { inspectCodexSessionMeta, isInjectedCodexUserText } from '../adapters/co
  * 读不到的会话回落到任务上保存的本轮边界，保证每个任务至少有一轮。
  */
 
-export const TURNS_VERSION = 49
+export const TURNS_VERSION = 50
 
 const DEFAULT_MAX_LINE_BYTES = 8 * 1024 * 1024
 
@@ -355,7 +355,10 @@ export async function scanCodexRolloutFile(
     file,
     (raw) => {
       const maybeMeta = !checkedMeta && raw.includes('"session_meta"')
-      const maybeBoundary = raw.includes('"task_started"') || raw.includes('"task_complete"')
+      const maybeBoundary =
+        raw.includes('"task_started"') ||
+        raw.includes('"task_complete"') ||
+        raw.includes('"turn_aborted"')
       const maybeUser = raw.includes('"response_item"') && raw.includes('"user"')
       if (!maybeMeta && !maybeBoundary && !maybeUser) return
 
@@ -386,7 +389,10 @@ export async function scanCodexRolloutFile(
       }
 
       const kind = str(record.type)
-      if (lineType === 'event_msg' && (kind === 'task_started' || kind === 'task_complete')) {
+      if (
+        lineType === 'event_msg' &&
+        (kind === 'task_started' || kind === 'task_complete' || kind === 'turn_aborted')
+      ) {
         const ts = tsOf(line.timestamp)
         if (ts) (kind === 'task_started' ? taskStarts : ends).push(ts)
         return
